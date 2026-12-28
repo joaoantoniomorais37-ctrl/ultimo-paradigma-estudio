@@ -21,7 +21,7 @@ jobs:
           python-version: "3.12"
 
       - name: Instalar voz e desenho
-        run: pip install edge-tts pillow
+        run: pip install piper-tts pillow
 
       - name: Agentes trabalhando
         env:
