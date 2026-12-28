@@ -6,7 +6,7 @@ MODELOS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
 def chamar_gemini(prompt):
     corpo = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"maxOutputTokens": 4000}
+        "generationConfig": {"maxOutputTokens": 8000}
     }).encode()
     ultimo_erro = ""
     for modelo in MODELOS:
@@ -17,7 +17,7 @@ def chamar_gemini(prompt):
             "x-goog-api-key": CHAVE
         })
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=180) as r:
                 dados = json.loads(r.read().decode())
             texto = "".join(p.get("text", "") for p in
                             dados["candidates"][0]["content"]["parts"]).strip()
@@ -44,38 +44,73 @@ def main():
         if not p.get("feito"):
             pedido = p
             break
+    if not pedido and agenda.get("pedidos"):
+        pedido = agenda["pedidos"][-1]
+        print("Sem pedido novo: refazendo o ultimo com o revisor novo.")
     if not pedido:
-        print("Nenhum pedido pendente na agenda. Robô voltando a dormir.")
+        print("Agenda vazia. Robo voltando a dormir.")
         return
 
     tema = pedido["texto"]
     minutos = pedido.get("duracao_minutos", 28)
     casos = 1 if pedido.get("piloto") else 12
+    palavras = minutos * 140
     usados = agenda.get("temas_ja_usados", [])
-    print("Pedido:", tema, "| minutos:", minutos, "| casos:", casos)
-    print("Anti-repeticao, temas proibidos:", usados)
+    print("Pedido:", tema, "| minutos:", minutos, "| palavras alvo:", palavras)
+
+    regras = (
+        "REGRAS DE VERDADE, SEM EXCECAO: "
+        "1) Somente casos reais, famosos e amplamente documentados, com livro, "
+        "jornal grande, revista conhecida ou pagina publica facil de conferir. "
+        "2) PROIBIDO inventar: numero de ocorrencia, nome de empresa, nome de "
+        "pessoa comum, data exata, documento oficial ou citacao. Se nao tiver "
+        "certeza absoluta, NAO escreva o detalhe. "
+        "3) Sem certeza de que o caso e real e documentado, escreva "
+        "RELATO NAO CONFIRMADO e a narracao deve dizer isso em voz alta. "
+        "4) Nada de IA fingindo ser gravacao real. Imagem: indique a verdadeira "
+        "a usar e avise quando precisar de licenca. "
+        "5) Portugues do Brasil COM ACENTOS normais em tudo. "
+        "6) PROIBIDO repetir estes temas ja usados: "
+        + (", ".join(usados) or "nenhum ainda") + ". "
+    )
 
     prompt = (
         "Monte o pacote completo de um video de terror para o canal "
         + agenda.get("canal", "Ultimo Paradigma") + " (" + agenda.get("arroba", "") + "). "
         "Pedido: " + tema + ". Duracao alvo: " + str(minutos) + " minutos, "
-        + str(casos) + " caso(s). Estilo: documentario investigativo serio, "
-        "clima de arquivo antigo, narracao calma e grave. "
-        "REGRAS: somente casos reais verificaveis, cite a fonte de cada caso; "
-        "sem certeza escreva FONTE A CONFIRMAR, nunca invente; "
-        "nada de IA fingindo ser gravacao real; indique imagem verdadeira a usar "
-        "e avise quando precisar de licenca. "
-        "PROIBIDO repetir estes temas ja usados: " + (", ".join(usados) or "nenhum ainda") + ". "
-        "Responda em portugues, texto puro, sem markdown, nestas secoes: "
+        + str(casos) + " caso(s). O ROTEIRO DA NARRACAO deve ter cerca de "
+        + str(palavras) + " palavras, nem metade disso. "
+        "Estilo: documentario investigativo serio, clima de arquivo antigo, "
+        "narracao calma e grave, comeco prendendo em 30 segundos. "
+        + regras +
+        "Responda em portugues com acentos, texto puro, sem markdown, nestas secoes: "
         "TITULO DO VIDEO: / TEXTO DA CAPA: (max 4 palavras) / "
         "DESCRICAO: (pronta pro YouTube, com capitulos) / TAGS: (15) / "
-        "CASOS E FONTES: / ROTEIRO DA NARRACAO: (comeco prendendo em 30 segundos) / "
-        "LEGENDAS: (uma fala por linha) / IMAGENS VERDADEIRAS A USAR: / "
-        "AVISOS DO REVISOR:"
+        "CASOS E FONTES: (nome do caso e onde conferir) / "
+        "ROTEIRO DA NARRACAO: / LEGENDAS: (uma fala por linha) / "
+        "IMAGENS VERDADEIRAS A USAR: / AVISOS DO REVISOR:"
     )
 
-    print("Agentes trabalhando...")
+    print("Agentes montando o pacote...")
     pacote = chamar_gemini(prompt)
+
+    print("Revisor cacando invencao...")
+    revisao = (
+        "Voce e o revisor anti-invencao do canal Ultimo Paradigma. "
+        "Leia o pacote abaixo e devolva o pacote INTEIRO corrigido, nas mesmas secoes. "
+        "Sua unica missao: cacar mentira com cara de verdade. "
+        "Apague ou marque RELATO NAO CONFIRMADO em: numero de ocorrencia, empresa, "
+        "pessoa comum, data exata, documento oficial e citacao que nao sejam de caso "
+        "famoso e amplamente documentado. Se o caso inteiro nao for famoso e "
+        "documentado, troque por um caso famoso e documentado do mesmo tema, ou "
+        "marque o pacote inteiro como RELATO NAO CONFIRMADO. "
+        "Nunca invente desculpa para falta de imagem ou fonte. "
+        "Garanta acentos normais e roteiro com cerca de " + str(palavras) + " palavras. "
+        "Na secao AVISOS DO REVISOR, liste o que voce cortou ou marcou e por que. "
+        "Responda so com o pacote corrigido, texto puro, sem markdown.\n\n"
+        "PACOTE:\n" + pacote
+    )
+    pacote = chamar_gemini(revisao)
 
     os.makedirs("saida", exist_ok=True)
     cabecalho = ("CANAL: " + agenda.get("canal", "") + " (" + agenda.get("arroba", "") + ")\n"
@@ -84,7 +119,7 @@ def main():
                  "GERADO EM: " + datetime.datetime.now().isoformat() + "\n\n")
     with open("saida/pacote.txt", "w", encoding="utf-8") as f:
         f.write(cabecalho + pacote)
-    print("Pacote salvo em saida/pacote.txt, tamanho:", len(pacote))
+    print("Pacote revisado salvo, tamanho:", len(pacote))
 
     pedido["feito"] = True
     if tema not in usados:
@@ -92,7 +127,6 @@ def main():
     agenda["temas_ja_usados"] = usados
     with open("agenda.json", "w", encoding="utf-8") as f:
         json.dump(agenda, f, ensure_ascii=False, indent=2)
-    print("Agenda atualizada: pedido feito e tema na anti-repeticao.")
     print("PRONTO. Pacote esperando aprovacao do dono do canal.")
 
 if __name__ == "__main__":
