@@ -1,0 +1,41 @@
+name: Estudio Ultimo Paradigma
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  agentes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pegar os arquivos da casa
+        uses: actions/checkout@v4
+
+      - name: Ligar o Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Agentes trabalhando
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python estudio.py
+
+      - name: Guardar o pacote pronto pra baixar
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacote-do-video
+          path: saida/
+          if-no-files-found: ignore
+
+      - name: Anotar na agenda o que ja foi feito
+        run: |
+          git config user.name "jarvis-estudio"
+          git config user.email "jarvis@ultimoparadigma.local"
+          git add agenda.json
+          git diff --cached --quiet || git commit -m "Agenda: pedido feito e tema na anti-repeticao"
+          git push
