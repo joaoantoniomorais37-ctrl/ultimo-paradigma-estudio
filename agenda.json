@@ -10,6 +10,25 @@
     }
   ],
   "temas_ja_usados": [
-    "faça um vídeo de terror sobre casos reais inexplicáveis gravados em câmeras de segurança"
+    "faça um vídeo de terror sobre casos reais inexplicáveis gravados em câmeras de segurança",
+    "O Caso de Elisa Lam no Hotel Cecil"
+  ],
+  "casos_produzidos": [
+    {
+      "caso": "O Caso de Elisa Lam no Hotel Cecil",
+      "nome_alternativo": "A Morte Misteriosa de Elisa Lam no Elevador",
+      "local": "Hotel Cecil (atualmente Stay on Main)",
+      "cidade": "Los Angeles",
+      "pais": "Estados Unidos",
+      "data": "1 de fevereiro de 2013 a 19 de fevereiro de 2013",
+      "personagens": [
+        "Elisa Lam",
+        "Hóspedes do Hotel Cecil",
+        "Detetives do Departamento de Polícia de Los Angeles (LAPD)"
+      ],
+      "tema_central": "Câmeras de segurança registrando comportamento inexplicável de hóspede antes de morte em circunstâncias bizarras.",
+      "produzido_em": "2026-12-28T22:03:21.192572",
+      "status": "aprovado"
+    }
   ]
 }
