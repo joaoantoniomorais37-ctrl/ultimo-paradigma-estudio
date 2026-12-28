@@ -1,4 +1,4 @@
-import json, os, re, time, unicodedata, urllib.request, urllib.parse
+import hashlib, json, os, re, time, unicodedata, urllib.request, urllib.parse
 
 CHAVE = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELOS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
@@ -6,6 +6,9 @@ CABECALHO = {"User-Agent": "UltimoParadigmaEstudio/1.0 (canal de documentario)"}
 GENERICO = {"camera", "cameras", "security", "surveillance", "cctv", "hotel",
             "elevator", "building", "city", "street", "night", "dark",
             "water", "tank", "roof", "door", "corridor", "hallway"}
+BANIDOS = {"beaton", "portrait", "fashion", "vogue", "model", "actress",
+           "actor", "singer", "painting", "drawing", "poster", "logo",
+           "map", "stamp", "coin", "flag", "coat", "arms"}
 
 def chamar_gemini(prompt):
     corpo = json.dumps({
@@ -36,21 +39,25 @@ def palavras_chave(termo):
     palavras = re.findall(r"[a-z0-9]+", normalizar(termo))
     return [p for p in palavras if len(p) > 3 and p not in GENERICO]
 
-def variacoes(termo):
-    palavras = termo.split()
-    lista = [termo]
-    if len(palavras) > 2:
-        lista.append(" ".join(palavras[:2]))
-    if len(palavras) > 1:
-        lista.append(palavras[0])
-    return lista
+def titulo_serve(titulo, termo):
+    t = normalizar(titulo)
+    palavras_titulo = set(re.findall(r"[a-z0-9]+", t))
+    if palavras_titulo & BANIDOS:
+        return False
+    frase = normalizar(termo).strip()
+    if frase and frase in t:
+        return True
+    chaves = palavras_chave(termo)
+    if len(chaves) >= 2:
+        return sum(1 for c in chaves if c in palavras_titulo) >= 2
+    return bool(chaves) and chaves[0] in palavras_titulo and "hotel" in palavras_titulo
 
 def buscar_commons(termo):
     params = urllib.parse.urlencode({
         "action": "query", "format": "json",
-        "generator": "search", "gsrnamespace": "6", "gsrlimit": "20",
-        "gsrsearch": termo + " filetype:bitmap",
-        "prop": "imageinfo", "iiprop": "url|extmetadata|mime",
+        "generator": "search", "gsrnamespace": "6", "gsrlimit": "30",
+        "gsrsearch": '"' + termo + '" filetype:bitmap',
+        "prop": "imageinfo", "iiprop": "url|extmetadata|mime|sha1",
         "iiurlwidth": "1280"
     })
     req = urllib.request.Request(
@@ -59,11 +66,11 @@ def buscar_commons(termo):
         dados = json.loads(r.read().decode())
     paginas = dados.get("query", {}).get("pages", {}) or {}
     print("Busca", repr(termo), "devolveu", len(paginas), "arquivos")
-    chaves = palavras_chave(termo)
     achados = []
     for pagina in paginas.values():
         titulo = pagina.get("title", "")
-        if chaves and not any(c in normalizar(titulo) for c in chaves):
+        if not titulo_serve(titulo, termo):
+            print("Descartou pelo titulo:", titulo)
             continue
         infos = pagina.get("imageinfo") or []
         if not infos:
@@ -75,24 +82,22 @@ def buscar_commons(termo):
         endereco = info.get("thumburl") or info.get("url")
         if licenca.startswith(("Public domain", "CC0", "CC BY")) and endereco:
             achados.append({
-                "titulo": titulo, "url": endereco,
+                "titulo": titulo, "url": endereco, "sha1": info.get("sha1", ""),
                 "pagina": info.get("descriptionurl", ""),
                 "licenca": licenca, "autor": autor.strip()[:120]
             })
     return achados
 
 def buscar_insistindo(termo):
-    for variante in variacoes(termo):
-        for tentativa in range(3):
-            try:
-                resultados = buscar_commons(variante)
-            except Exception as e:
-                print("Busca", variante, "tentativa", tentativa + 1, "falhou:", e)
-                resultados = []
-            if resultados:
-                return resultados
-            time.sleep(3)
-        print("Nada com", repr(variante), ", encurtando o nome...")
+    for tentativa in range(3):
+        try:
+            resultados = buscar_commons(termo)
+        except Exception as e:
+            print("Busca", termo, "tentativa", tentativa + 1, "falhou:", e)
+            resultados = []
+        if resultados:
+            return resultados
+        time.sleep(3)
     return []
 
 def main():
@@ -100,28 +105,29 @@ def main():
         pacote = f.read()
     resposta = chamar_gemini(
         "Do pacote abaixo, extraia ate 4 termos de busca EM INGLES para achar "
-        "fotos reais DO CASO no Wikimedia Commons. "
-        "REGRA DURA: somente NOMES PROPRIOS do caso: nome do predio, do lugar, "
-        "da cidade com o ponto famoso. Exemplo bom: Cecil Hotel Los Angeles. "
-        "PROIBIDO termo generico sozinho: security camera, elevator, hotel, "
-        "dark corridor, water tank. Nada de nome de vitima. "
+        "fotos reais DO LUGAR do caso no Wikimedia Commons. "
+        "REGRA DURA: somente NOMES PROPRIOS completos do lugar, sempre com o "
+        "tipo do lugar junto. Exemplo bom: Cecil Hotel. Exemplo proibido: Cecil. "
+        "PROIBIDO termo generico: security camera, elevator, dark corridor. "
+        "Nada de nome de vitima, nada de nome de pessoa. "
         "Responda SO os termos, um por linha, sem numeracao.\n\n" + pacote[:6000])
     termos = [t.strip(" -*") for t in resposta.splitlines() if t.strip()][:4]
-    termos = [t for t in termos if palavras_chave(t)]
+    termos = [t for t in termos if len(t.split()) >= 2 and palavras_chave(t)]
     print("Termos de busca:", termos)
 
     os.makedirs("saida/midia", exist_ok=True)
-    creditos, vistos, baixadas = [], set(), 0
+    creditos, vistos, impressoes, baixadas = [], set(), set(), 0
     for termo in termos:
         if baixadas >= 6:
             break
         resultados = buscar_insistindo(termo)
-        print(termo, "->", len(resultados), "fotos livres e relevantes")
+        print(termo, "->", len(resultados), "fotos livres e do lugar certo")
         desta_busca = 0
         for item in resultados:
-            if baixadas >= 6 or desta_busca >= 2:
+            if baixadas >= 6 or desta_busca >= 3:
                 break
-            if item["titulo"] in vistos:
+            if item["titulo"] in vistos or (item["sha1"] and item["sha1"] in vistos):
+                print("Repetida, pulando:", item["titulo"])
                 continue
             nome = "foto_%02d.jpg" % (baixadas + 1)
             try:
@@ -130,12 +136,19 @@ def main():
                     dados = r.read()
                 if len(dados) < 20000:
                     continue
+                impressao = hashlib.md5(dados).hexdigest()
+                if impressao in impressoes:
+                    print("Mesma foto com outro nome, pulando:", item["titulo"])
+                    continue
                 with open("saida/midia/" + nome, "wb") as f:
                     f.write(dados)
             except Exception as e:
                 print("Download falhou:", item["titulo"], e)
                 continue
             vistos.add(item["titulo"])
+            if item["sha1"]:
+                vistos.add(item["sha1"])
+            impressoes.add(impressao)
             baixadas += 1
             desta_busca += 1
             creditos.append(nome + " | " + item["titulo"] + " | licenca: "
@@ -149,7 +162,7 @@ def main():
         with open("saida/SEM_MIDIA_REAL.txt", "w", encoding="utf-8") as f:
             f.write("Caso bloqueado: sem foto real livre do lugar. Nao usar foto generica nem IA como se fosse do caso.")
         print("SEM MIDIA REAL: caso bloqueado.")
-    print("Total de fotos reais do caso:", baixadas)
+    print("Total de fotos reais e diferentes do caso:", baixadas)
 
 if __name__ == "__main__":
     main()
