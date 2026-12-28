@@ -1,0 +1,13 @@
+{
+  "canal": "Último Paradigma",
+  "arroba": "@UltimoParadigma",
+  "pedidos": [
+    {
+      "texto": "faça um vídeo de terror sobre casos reais inexplicáveis gravados em câmeras de segurança",
+      "duracao_minutos": 3,
+      "piloto": true,
+      "feito": false
+    }
+  ],
+  "temas_ja_usados": []
+}
