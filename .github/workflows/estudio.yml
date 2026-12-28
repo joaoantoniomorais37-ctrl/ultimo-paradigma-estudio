@@ -20,6 +20,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Instalar voz e desenho
+        run: pip install edge-tts pillow
+
       - name: Agentes trabalhando
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -29,6 +32,9 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python midia.py
+
+      - name: Voz capa e video
+        run: python montagem.py
 
       - name: Guardar o pacote pronto pra baixar
         uses: actions/upload-artifact@v4
