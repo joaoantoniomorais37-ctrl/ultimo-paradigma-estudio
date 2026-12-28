@@ -1,4 +1,4 @@
-import json, os, re, unicodedata, urllib.request, urllib.parse
+import json, os, re, time, unicodedata, urllib.request, urllib.parse
 
 CHAVE = os.environ.get("GEMINI_API_KEY", "").strip()
 MODELOS = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]
@@ -36,6 +36,15 @@ def palavras_chave(termo):
     palavras = re.findall(r"[a-z0-9]+", normalizar(termo))
     return [p for p in palavras if len(p) > 3 and p not in GENERICO]
 
+def variacoes(termo):
+    palavras = termo.split()
+    lista = [termo]
+    if len(palavras) > 2:
+        lista.append(" ".join(palavras[:2]))
+    if len(palavras) > 1:
+        lista.append(palavras[0])
+    return lista
+
 def buscar_commons(termo):
     params = urllib.parse.urlencode({
         "action": "query", "format": "json",
@@ -48,13 +57,13 @@ def buscar_commons(termo):
         "https://commons.wikimedia.org/w/api.php?" + params, headers=CABECALHO)
     with urllib.request.urlopen(req, timeout=60) as r:
         dados = json.loads(r.read().decode())
+    paginas = dados.get("query", {}).get("pages", {}) or {}
+    print("Busca", repr(termo), "devolveu", len(paginas), "arquivos")
     chaves = palavras_chave(termo)
     achados = []
-    for pagina in (dados.get("query", {}).get("pages", {}) or {}).values():
+    for pagina in paginas.values():
         titulo = pagina.get("title", "")
-        titulo_norm = normalizar(titulo)
-        if chaves and not any(c in titulo_norm for c in chaves):
-            print("Descartada, titulo nao bate com", termo, ":", titulo)
+        if chaves and not any(c in normalizar(titulo) for c in chaves):
             continue
         infos = pagina.get("imageinfo") or []
         if not infos:
@@ -63,13 +72,28 @@ def buscar_commons(termo):
         meta = info.get("extmetadata", {})
         licenca = (meta.get("LicenseShortName", {}) or {}).get("value", "")
         autor = re.sub("<[^>]+>", "", (meta.get("Artist", {}) or {}).get("value", ""))
-        if licenca.startswith(("Public domain", "CC0", "CC BY")) and info.get("thumburl"):
+        endereco = info.get("thumburl") or info.get("url")
+        if licenca.startswith(("Public domain", "CC0", "CC BY")) and endereco:
             achados.append({
-                "titulo": titulo, "url": info["thumburl"],
+                "titulo": titulo, "url": endereco,
                 "pagina": info.get("descriptionurl", ""),
                 "licenca": licenca, "autor": autor.strip()[:120]
             })
     return achados
+
+def buscar_insistindo(termo):
+    for variante in variacoes(termo):
+        for tentativa in range(3):
+            try:
+                resultados = buscar_commons(variante)
+            except Exception as e:
+                print("Busca", variante, "tentativa", tentativa + 1, "falhou:", e)
+                resultados = []
+            if resultados:
+                return resultados
+            time.sleep(3)
+        print("Nada com", repr(variante), ", encurtando o nome...")
+    return []
 
 def main():
     with open("saida/pacote.txt", encoding="utf-8") as f:
@@ -91,11 +115,7 @@ def main():
     for termo in termos:
         if baixadas >= 6:
             break
-        try:
-            resultados = buscar_commons(termo)
-        except Exception as e:
-            print("Busca falhou para", termo, e)
-            continue
+        resultados = buscar_insistindo(termo)
         print(termo, "->", len(resultados), "fotos livres e relevantes")
         desta_busca = 0
         for item in resultados:
