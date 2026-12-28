@@ -63,7 +63,14 @@ def escolher_caso(ja_feitos):
             '"data": "data ou período do acontecimento", '
             '"latitude": 0.0, "longitude": 0.0, '
             '"resumo": "resumo factual do caso em 5 frases", '
+            '"buscas": ["termo de busca de imagem 1", "termo 2"], '
             '"fontes": ["fonte real 1", "fonte real 2", "fonte real 3"]}\n'
+            "Em buscas, coloque de 6 a 10 termos curtos para pesquisar imagens reais "
+            "deste caso no Wikimedia Commons, preferencialmente em inglês quando o "
+            "caso for estrangeiro: nome do local, nome das pessoas envolvidas, "
+            "instituições, documentos, jornais da época e termos históricos. "
+            "Somente nomes e termos que realmente fazem parte do caso. "
+            "Não invente pessoa, documento nem acontecimento para preencher a lista.\n"
             "As coordenadas devem ser as verdadeiras do local citado. "
             "Não invente caso, local nem coordenada.")
         caso = pegar_json(resposta)
@@ -80,6 +87,11 @@ def escolher_caso(ja_feitos):
         if not caso.get("local") or not caso.get("cidade") or not caso.get("titulo"):
             continue
         caso["latitude"], caso["longitude"] = lat, lon
+        buscas = [str(b).strip() for b in (caso.get("buscas") or []) if str(b).strip()]
+        if len(buscas) < 3:
+            buscas = [caso["local"], caso["local"] + " " + caso["cidade"],
+                      caso["cidade"] + " " + str(caso.get("pais", ""))]
+        caso["buscas"] = buscas[:10]
         return caso
     raise SystemExit("Nenhum caso com local verificado foi aprovado.")
 
@@ -149,6 +161,7 @@ def main():
     print("CASO APROVADO:", caso["titulo"])
     print("LOCAL:", caso["local"], "|", caso["cidade"], "|", caso["pais"])
     print("COORDENADAS:", caso["latitude"], caso["longitude"])
+    print("BUSCAS:", " | ".join(caso["buscas"]))
 
     cold_open = escrever_cold_open(caso)
     print("COLD OPEN:", len(cold_open.split()), "palavras")
@@ -179,6 +192,7 @@ def main():
         f.write("COORDENADAS:\n%.6f, %.6f\n\n" % (caso["latitude"], caso["longitude"]))
         f.write("COLD OPEN:\n" + cold_open + "\n\n")
         f.write("ROTEIRO DA NARRACAO:\n" + roteiro + "\n\n")
+        f.write("BUSCAS:\n" + "\n".join("- " + b for b in caso["buscas"]) + "\n\n")
         f.write("FONTES:\n" + "\n".join("- " + str(x) for x in fontes) + "\n")
     print("Pacote gravado em saida/pacote.txt")
 
