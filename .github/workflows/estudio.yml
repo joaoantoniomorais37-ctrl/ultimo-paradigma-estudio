@@ -25,6 +25,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python estudio.py
 
+      - name: Cacador de foto real
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python midia.py
+
       - name: Guardar o pacote pronto pra baixar
         uses: actions/upload-artifact@v4
         with:
