@@ -6,8 +6,10 @@
       "texto": "faça um vídeo de terror sobre casos reais inexplicáveis gravados em câmeras de segurança",
       "duracao_minutos": 3,
       "piloto": true,
-      "feito": false
+      "feito": true
     }
   ],
-  "temas_ja_usados": []
+  "temas_ja_usados": [
+    "faça um vídeo de terror sobre casos reais inexplicáveis gravados em câmeras de segurança"
+  ]
 }
