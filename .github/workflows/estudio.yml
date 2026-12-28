@@ -20,8 +20,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Instalar voz e desenho
-        run: pip install piper-tts pillow
+      - name: Instalar voz desenho e tesoura de video
+        run: |
+          pip install piper-tts pillow
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
 
       - name: Agentes trabalhando
         env:
