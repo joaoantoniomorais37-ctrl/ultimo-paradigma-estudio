@@ -4,10 +4,12 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 MODELO_URL = ("https://huggingface.co/rhasspy/piper-voices/resolve/main/"
               "pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx")
+ABERTURA = 3.5
+TRANSICAO = 0.8
 
-def secao(texto, inicio, fins):
-    m = re.search(inicio + r":?\s*\n?(.*?)(?=\n(?:" + "|".join(fins) + r"):|\Z)",
-                  texto, re.S | re.I)
+def secao(texto, inicio):
+    m = re.search(inicio + r"[^\n]*:?\s*\n(.*?)(?=\n[A-ZÁÉÍÓÚÂÊÔÃÕÇ][A-ZÁÉÍÓÚÂÊÔÃÕÇ ]{3,}[^\n]*:|\Z)",
+                  texto, re.S)
     return m.group(1).strip() if m else ""
 
 def fonte(tamanho):
@@ -44,11 +46,9 @@ def baixar_voz():
 
 def narrar(texto, caminho):
     modelo = baixar_voz()
-    frases = re.split(r"(?<=[.!?])\s+", texto)
-    pedacos = []
+    frases = [f.strip() for f in re.split(r"(?<=[.!?])\s+", texto) if len(f.strip()) > 1]
+    pedacos, tempos = [], []
     for i, frase in enumerate(frases):
-        if len(frase.strip()) < 2:
-            continue
         pedaco = "saida/pedaco_%03d.wav" % i
         processo = subprocess.run(
             ["piper", "--model", modelo, "--length-scale", "1.12",
@@ -58,6 +58,7 @@ def narrar(texto, caminho):
             print(processo.stderr.decode()[-500:])
             raise SystemExit("A voz Piper falhou numa frase.")
         pedacos.append(pedaco)
+        tempos.append((frase, duracao_audio(pedaco)))
     print("Frases narradas:", len(pedacos))
     with open("saida/lista_audio.txt", "w") as f:
         for p in pedacos:
@@ -67,6 +68,28 @@ def narrar(texto, caminho):
                    check=True, capture_output=True)
     for p in pedacos:
         os.remove(p)
+    return tempos
+
+def preparar_foto(caminho, largura, altura, brilho):
+    img = Image.open(caminho).convert("RGB")
+    escala = max(largura / img.width, altura / img.height)
+    img = img.resize((int(img.width * escala) + 1, int(img.height * escala) + 1))
+    x = (img.width - largura) // 2
+    y = (img.height - altura) // 2
+    img = img.crop((x, y, x + largura, y + altura))
+    return ImageEnhance.Brightness(img).enhance(brilho)
+
+def quebrar(texto, limite):
+    linhas, atual = [], ""
+    for p in texto.split():
+        if len(atual + " " + p) > limite and atual:
+            linhas.append(atual)
+            atual = p
+        else:
+            atual = (atual + " " + p).strip()
+    if atual:
+        linhas.append(atual)
+    return linhas
 
 def main():
     if os.path.exists("saida/SEM_MIDIA_REAL.txt"):
@@ -78,83 +101,120 @@ def main():
 
     with open("saida/pacote.txt", encoding="utf-8") as f:
         pacote = f.read()
-    roteiro = secao(pacote, "ROTEIRO DA NARRACAO", ["LEGENDAS", "IMAGENS", "AVISOS"])
-    if not roteiro:
-        roteiro = secao(pacote, "ROTEIRO DA NARRAÇÃO", ["LEGENDAS", "IMAGENS", "AVISOS"])
-    capa_texto = secao(pacote, "TEXTO DA CAPA", ["DESCRICAO", "DESCRIÇÃO", "TAGS"])
+    titulo = (secao(pacote, "TITULO").splitlines() or [""])[0].strip()
+    if not titulo:
+        titulo = (secao(pacote, "TÍTULO").splitlines() or ["ULTIMO PARADIGMA"])[0].strip()
+    roteiro = secao(pacote, "ROTEIRO DA NARRA")
+    capa_texto = secao(pacote, "TEXTO DA CAPA")
     capa_texto = (capa_texto.splitlines() or ["ULTIMO PARADIGMA"])[0].strip().upper()[:40]
-    legendas = secao(pacote, "LEGENDAS", ["IMAGENS", "AVISOS"])
-    linhas = [l.strip(" -*") for l in legendas.splitlines() if len(l.strip()) > 3]
     if not roteiro:
         raise SystemExit("Roteiro nao encontrado no pacote.")
     roteiro_limpo = re.sub(r"\[[^\]]*\]", "", roteiro)
     roteiro_limpo = re.sub(r"\s+", " ", roteiro_limpo).strip()
+    print("Titulo:", titulo)
     print("Roteiro:", len(roteiro_limpo.split()), "palavras | capa:", capa_texto)
 
     os.makedirs("saida", exist_ok=True)
     print("Narrando com a voz da casa...")
-    narrar(roteiro_limpo, "saida/narracao.wav")
-    total = duracao_audio("saida/narracao.wav")
-    print("Narracao pronta:", round(total), "segundos")
+    tempos = narrar(roteiro_limpo, "saida/narracao.wav")
+    total_voz = duracao_audio("saida/narracao.wav")
+    total = ABERTURA + total_voz + 1.0
+    print("Narracao:", round(total_voz), "s | video:", round(total), "s")
 
-    img = Image.open(fotos[-1]).convert("RGB")
-    escala = max(1280 / img.width, 720 / img.height)
-    img = img.resize((int(img.width * escala) + 1, int(img.height * escala) + 1))
-    x = (img.width - 1280) // 2
-    y = (img.height - 720) // 2
-    img = img.crop((x, y, x + 1280, y + 720))
-    img = ImageEnhance.Brightness(img).enhance(0.55)
+    img = preparar_foto(fotos[-1], 1280, 720, 0.55)
     desenho = ImageDraw.Draw(img)
-    linhas_capa, atual = [], ""
-    for p in capa_texto.split():
-        if len(atual + " " + p) > 14 and atual:
-            linhas_capa.append(atual)
-            atual = p
-        else:
-            atual = (atual + " " + p).strip()
-    if atual:
-        linhas_capa.append(atual)
-    y = 720 - 90 - len(linhas_capa) * 105
-    for linha in linhas_capa:
+    y = 720 - 90 - len(quebrar(capa_texto, 14)) * 105
+    for linha in quebrar(capa_texto, 14):
         desenho.text((64, y), linha, font=fonte(96), fill=(255, 210, 40),
                      stroke_width=4, stroke_fill=(0, 0, 0))
         y += 105
     desenho.text((64, 44), "ULTIMO PARADIGMA", font=fonte(40),
                  fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
     img.save("saida/capa.jpg", quality=92)
-    print("Capa pronta: saida/capa.jpg")
+    print("Capa pronta")
 
-    if not linhas:
-        linhas = [roteiro_limpo[i:i + 60] for i in range(0, len(roteiro_limpo), 60)]
-    passo = total / len(linhas)
+    img = preparar_foto(fotos[0], 1920, 1080, 0.35)
+    desenho = ImageDraw.Draw(img)
+    desenho.text((960, 380), "ULTIMO PARADIGMA", font=fonte(72),
+                 fill=(255, 210, 40), stroke_width=3, stroke_fill=(0, 0, 0),
+                 anchor="mm")
+    desenho.line([(660, 450), (1260, 450)], fill=(255, 210, 40), width=4)
+    y = 540
+    for linha in quebrar(titulo.upper(), 34)[:3]:
+        desenho.text((960, y), linha, font=fonte(58),
+                     fill=(255, 255, 255), stroke_width=3, stroke_fill=(0, 0, 0),
+                     anchor="mm")
+        y += 78
+    img.save("saida/abertura.jpg", quality=92)
+    print("Abertura pronta")
+
+    relogio = ABERTURA
+    numero = 0
     with open("saida/legendas.srt", "w", encoding="utf-8") as f:
-        for i, linha in enumerate(linhas):
-            f.write("%d\n%s --> %s\n%s\n\n" % (
-                i + 1, tempo_srt(i * passo), tempo_srt((i + 1) * passo), linha))
-    print("Legendas prontas:", len(linhas), "falas")
+        for frase, duracao in tempos:
+            pedacos = quebrar(frase, 52)
+            passo = duracao / len(pedacos)
+            for pedaco in pedacos:
+                numero += 1
+                f.write("%d\n%s --> %s\n%s\n\n" % (
+                    numero, tempo_srt(relogio), tempo_srt(relogio + passo), pedaco))
+                relogio += passo
+    print("Legendas casadas com a voz:", numero, "falas")
 
-    por_foto = total / len(fotos)
+    segmentos = [("saida/abertura.jpg", ABERTURA + TRANSICAO)]
+    por_foto = (total_voz + 1.0) / len(fotos)
+    for foto in fotos:
+        segmentos.append((foto, por_foto + TRANSICAO))
+
     entradas, filtros = [], []
-    for i, foto in enumerate(fotos):
-        entradas += ["-loop", "1", "-t", "%.2f" % por_foto, "-i", foto]
+    for i, (foto, duracao) in enumerate(segmentos):
+        entradas += ["-loop", "1", "-t", "%.2f" % duracao, "-i", foto]
+        if i == 0:
+            zoom = "zoompan=z='min(zoom+0.0006,1.08)'"
+        elif i % 2 == 1:
+            zoom = "zoompan=z='min(zoom+0.0010,1.15)'"
+        else:
+            zoom = "zoompan=z='if(eq(on,1),1.15,max(zoom-0.0010,1.0))'"
         filtros.append(
             "[%d:v]scale=1920:1080:force_original_aspect_ratio=increase,"
-            "crop=1920:1080,zoompan=z='min(zoom+0.0008,1.12)':d=%d:"
+            "crop=1920:1080,format=rgb24,%s:d=%d:"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1920x1080:fps=30,"
-            "eq=brightness=-0.08:saturation=0.75,setsar=1[v%d]"
-            % (i, int(por_foto * 30), i))
-    concat = "".join("[v%d]" % i for i in range(len(fotos)))
-    filtros.append(concat + "concat=n=%d:v=1:a=0[base]" % len(fotos))
-    filtros.append("[base]subtitles=saida/legendas.srt:force_style="
-                   "'FontName=DejaVu Sans,FontSize=22,Bold=1,PrimaryColour=&HFFFFFF,"
-                   "OutlineColour=&H000000,Outline=2,Alignment=2,MarginV=48'[v]")
+            "format=yuv420p,setsar=1[v%d]"
+            % (i, zoom, int(duracao * 30), i))
+
+    atual, acumulado = "v0", segmentos[0][1]
+    for i in range(1, len(segmentos)):
+        destino = "x%d" % i
+        filtros.append("[%s][v%d]xfade=transition=fade:duration=%.2f:offset=%.2f[%s]"
+                       % (atual, i, TRANSICAO, acumulado - TRANSICAO, destino))
+        acumulado += segmentos[i][1] - TRANSICAO
+        atual = destino
+
+    filtros.append("[%s]vignette=angle=PI/4.2,"
+                   "fade=t=in:st=0:d=1.2,fade=t=out:st=%.2f:d=1.2,"
+                   "subtitles=saida/legendas.srt:force_style="
+                   "'FontName=DejaVu Sans,FontSize=22,Bold=1,PrimaryColour=&H00FFFFFF,"
+                   "OutlineColour=&H00000000,Outline=2,Alignment=2,MarginV=48'[v]"
+                   % (atual, total - 1.2))
+
+    n = len(segmentos)
+    entradas += ["-i", "saida/narracao.wav",
+                 "-f", "lavfi", "-t", "%.2f" % total, "-i", "sine=frequency=55",
+                 "-f", "lavfi", "-t", "%.2f" % total, "-i", "sine=frequency=82.41"]
+    filtros.append("[%d:a]adelay=%d|%d,volume=1.0[voz]" % (n, int(ABERTURA * 1000), int(ABERTURA * 1000)))
+    filtros.append("[%d:a]volume=0.05,lowpass=f=200[grave1]" % (n + 1))
+    filtros.append("[%d:a]volume=0.03,lowpass=f=200[grave2]" % (n + 2))
+    filtros.append("[voz][grave1][grave2]amix=inputs=3:duration=longest:"
+                   "dropout_transition=0,alimiter=limit=0.95[a]")
+
     comando = (["ffmpeg", "-y"] + entradas +
-               ["-i", "saida/narracao.wav", "-filter_complex", ";".join(filtros),
-                "-map", "[v]", "-map", "%d:a" % len(fotos),
+               ["-filter_complex", ";".join(filtros),
+                "-map", "[v]", "-map", "[a]",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                "-c:a", "aac", "-b:a", "160k", "-shortest",
+                "-pix_fmt", "yuv420p", "-r", "30",
+                "-c:a", "aac", "-b:a", "160k", "-t", "%.2f" % total,
                 "saida/video.mp4"])
-    print("Montando o video...")
+    print("Montando o video com abertura, transicoes e clima...")
     subprocess.run(comando, check=True)
     print("VIDEO PRONTO: saida/video.mp4")
 
