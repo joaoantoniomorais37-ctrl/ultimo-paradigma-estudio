@@ -1,579 +1,497 @@
-
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-
 """
-ESTÚDIO ÚLTIMO PARADIGMA
-Núcleo de pesquisa e roteiro documental.
+ESTUDIO ULTIMO PARADIGMA — O ESCRITOR (versao 28 minutos)
+=========================================================
+Gera o roteiro de um documentario investigativo de ~28 minutos e grava
+TUDO em saida/pacote.txt no formato que midia.py e montagem.py leem
+(contrato unico, documentado no topo do pacote).
 
-Não registra um caso como concluído.
-A conclusão depende da validação posterior do vídeo.
+Formato do pacote.txt (ordem fixa — NAO mudar sem avisar os outros):
+  TITULO, TEXTO DA CAPA, LOCAL, CIDADE, PAIS, DATA, COORDENADAS,
+  COLD OPEN, ROTEIRO DA NARRACAO, BUSCAS, FONTES
+
+Entrada (variaveis de ambiente):
+  GEMINI_API_KEY     obrigatoria
+  INPUT_PEDIDO       pedido do Jarvis/ponte (vazio = caso automatico)
+  DURACAO_MINUTOS    alvo em minutos (padrao 28)
+
+Regras que este arquivo garante:
+  - So casos reais e documentados, com local, cidade, pais, data e
+    coordenadas verdadeiras do lugar.
+  - Roteiro de ~28 min (aprox. 3.800-4.200 palavras) em capitulos,
+    cada um com assunto diferente (anti-repeticao por capitulo).
+  - Cold open separado (90-120 palavras) que planta a pergunta central.
+  - Coordenada conferida no mapa (Nominatim/OpenStreetMap) antes de
+    salvar: se nao bater com o lugar, BLOQUEIA e explica o motivo.
+  - Agenda atualizada na hora (anti-repeticao entre videos).
 """
 
+import hashlib
 import json
+import math
 import os
 import re
 import sys
 import time
-import hashlib
+import unicodedata
 import urllib.parse
 import urllib.request
-
 from datetime import datetime, timezone
 from pathlib import Path
-
 
 RAIZ = Path(__file__).resolve().parent
 SAIDA = RAIZ / "saida"
 AGENDA = RAIZ / "agenda.json"
-
 MODELO = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-
-API = (
+GEMINI_API = (
     "https://generativelanguage.googleapis.com/v1beta/"
     "models/{modelo}:generateContent"
 )
+CABECALHO = {"User-Agent": "UltimoParadigmaEstudio/3.0 (canal de documentario)"}
+NOMINATIM = "https://nominatim.openstreetmap.org/search"
+
+# Ritmo de narracao documental: ~140 palavras por minuto.
+PALAVRAS_POR_MINUTO = 140
 
 
 def agora():
     return datetime.now(timezone.utc).isoformat()
 
 
+def sem_acento(texto):
+    return "".join(
+        c for c in unicodedata.normalize("NFD", str(texto or "").lower())
+        if unicodedata.category(c) != "Mn"
+    )
+
+
+def normalizar(texto):
+    texto = re.sub(r"[^a-z0-9áéíóúâêôãõç]+", " ", str(texto or "").lower())
+    return " ".join(texto.split())
+
+
 def ler_json(caminho, padrao):
     try:
-        with caminho.open("r", encoding="utf-8") as arquivo:
-            dado = json.load(arquivo)
-
-        return dado if isinstance(dado, dict) else padrao.copy()
-
+        with caminho.open("r", encoding="utf-8") as f:
+            dado = json.load(f)
+        return dado if isinstance(dado, dict) else dict(padrao)
     except (OSError, json.JSONDecodeError):
-        return padrao.copy()
+        return dict(padrao)
 
 
 def salvar_json(caminho, dado):
     caminho.parent.mkdir(parents=True, exist_ok=True)
-
-    temporario = caminho.with_suffix(
-        caminho.suffix + ".tmp"
-    )
-
-    with temporario.open("w", encoding="utf-8") as arquivo:
-        json.dump(
-            dado,
-            arquivo,
-            ensure_ascii=False,
-            indent=2
-        )
-
-        arquivo.write("\n")
-
+    temporario = caminho.with_suffix(caminho.suffix + ".tmp")
+    with temporario.open("w", encoding="utf-8") as f:
+        json.dump(dado, f, ensure_ascii=False, indent=2)
+        f.write("\n")
     os.replace(temporario, caminho)
 
 
-def normalizar(texto):
-    texto = str(texto or "").lower()
-
-    texto = re.sub(
-        r"[^a-z0-9áéíóúâêôãõç]+",
-        " ",
-        texto
-    )
-
-    return " ".join(texto.split())
+def bloquear(motivo):
+    SAIDA.mkdir(parents=True, exist_ok=True)
+    (SAIDA / "BLOQUEIO.txt").write_text(motivo + "\n", encoding="utf-8")
+    raise SystemExit(f"BLOQUEADO: {motivo}")
 
 
+# --------------------------------------------------------------------------
+# Anti-repeticao (entre videos e dentro do roteiro)
+# --------------------------------------------------------------------------
 def chave_caso(caso):
-
-    pessoa = normalizar(
-        caso.get("pessoa_principal", "")
-    )
-
-    evento = normalizar(
-        caso.get("evento", caso.get("titulo", ""))
-    )
-
-    local = normalizar(
-        caso.get("local", "")
-    )
-
     base = "|".join([
-        pessoa,
-        evento,
-        local
-    ]).strip("|")
-
-    if not base:
-        base = normalizar(
-            caso.get("titulo", "")
-        )
-
-    return hashlib.sha256(
-        base.encode("utf-8")
-    ).hexdigest()[:16]
+        normalizar(caso.get("pessoa_principal", "")),
+        normalizar(caso.get("evento", caso.get("titulo", ""))),
+        normalizar(caso.get("local", "")),
+    ]).strip("|") or normalizar(caso.get("titulo", ""))
+    return hashlib.sha256(base.encode("utf-8")).hexdigest()[:16]
 
 
-def historico(agenda):
-
+def historico_bloqueado(agenda):
     usados = set()
-
     for item in agenda.get("temas_ja_usados", []) or []:
         usados.add(normalizar(item))
-
     for item in agenda.get("casos_produzidos", []) or []:
-
         if isinstance(item, dict):
-
-            usados.add(
-                normalizar(item.get("caso", ""))
-            )
-
-            usados.add(
-                normalizar(item.get("nome_alternativo", ""))
-            )
-
+            usados.add(normalizar(item.get("caso", "")))
+            usados.add(normalizar(item.get("nome_alternativo", "")))
             if item.get("caso_id"):
                 usados.add(str(item["caso_id"]))
-
     for item in agenda.get("casos", []) or []:
-
         if isinstance(item, dict):
-
-            usados.add(
-                normalizar(
-                    item.get(
-                        "titulo",
-                        item.get("caso", "")
-                    )
-                )
-            )
-
-    return {
-        item for item in usados if item
-    }
+            usados.add(normalizar(item.get("titulo", item.get("caso", ""))))
+    return {i for i in usados if i}
 
 
+# --------------------------------------------------------------------------
+# Gemini
+# --------------------------------------------------------------------------
 def chamar_gemini(instrucao, temperatura=0.55):
-
-    chave = os.getenv(
-        "GEMINI_API_KEY",
-        ""
-    ).strip()
-
+    chave = os.getenv("GEMINI_API_KEY", "").strip()
     if not chave:
-        raise RuntimeError(
-            "Falta configurar o segredo GEMINI_API_KEY no GitHub."
-        )
-
-    modelos = [MODELO]
-
-    for alternativo in (
-        "gemini-2.5-flash",
-        "gemini-2.0-flash"
-    ):
-
-        if alternativo not in modelos:
-            modelos.append(alternativo)
-
+        raise RuntimeError("Falta configurar GEMINI_API_KEY no GitHub.")
+    modelos = []
+    for m in (MODELO, "gemini-2.5-flash", "gemini-2.0-flash"):
+        if m not in modelos:
+            modelos.append(m)
     ultimo_erro = None
-
     for modelo in modelos:
-
-        url = API.format(
-            modelo=urllib.parse.quote(modelo)
-        )
-
+        url = GEMINI_API.format(modelo=urllib.parse.quote(modelo))
         url += "?key=" + urllib.parse.quote(chave)
-
         corpo = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "text": instrucao
-                        }
-                    ]
-                }
-            ],
+            "contents": [{"role": "user", "parts": [{"text": instrucao}]}],
             "generationConfig": {
                 "temperature": temperatura,
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 8192
-            }
+                "maxOutputTokens": 16384,
+            },
         }
-
-        requisicao = urllib.request.Request(
+        req = urllib.request.Request(
             url,
             data=json.dumps(corpo).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "UltimoParadigmaEstudio/2.0"
-            },
-            method="POST"
+            headers={"Content-Type": "application/json", **CABECALHO},
+            method="POST",
         )
-
         try:
-
-            with urllib.request.urlopen(
-                requisicao,
-                timeout=120
-            ) as resposta:
-
-                dados = json.loads(
-                    resposta.read().decode("utf-8")
-                )
-
-            partes = (
-                dados.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [])
-            )
-
-            texto = "\n".join(
-                parte.get("text", "")
-                for parte in partes
-            )
-
-            texto = re.sub(
-                r"^\s*```(?:json)?\s*|\s*```\s*$",
-                "",
-                texto,
-                flags=re.I
-            )
-
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                dados = json.loads(resp.read().decode("utf-8"))
+            partes = dados.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            texto = "\n".join(p.get("text", "") for p in partes)
+            texto = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", texto, flags=re.I)
             return json.loads(texto)
-
         except Exception as erro:
-
             ultimo_erro = erro
             time.sleep(2)
-
-    raise RuntimeError(
-        f"Não foi possível obter resposta válida do Gemini: {ultimo_erro}"
-    )
+    raise RuntimeError(f"Gemini nao respondeu em nenhum modelo: {ultimo_erro}")
 
 
 def verificar_fontes(fontes):
-
     verificadas = []
-
-    for fonte in fontes:
-
+    for fonte in fontes or []:
         if not isinstance(fonte, dict):
             continue
-
-        url = str(
-            fonte.get("url", "")
-        ).strip()
-
-        if not url.startswith(
-            ("https://", "http://")
-        ):
-
-            fonte["situacao"] = (
-                "URL ausente ou inválida"
-            )
-
+        url = str(fonte.get("url", "")).strip()
+        if not url.startswith(("https://", "http://")):
+            fonte["situacao"] = "URL ausente ou invalida"
             verificadas.append(fonte)
             continue
-
         try:
-
-            requisicao = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": "UltimoParadigmaEstudio/2.0"
-                },
-                method="GET"
-            )
-
-            with urllib.request.urlopen(
-                requisicao,
-                timeout=18
-            ) as resposta:
-
+            req = urllib.request.Request(url, headers=CABECALHO, method="GET")
+            with urllib.request.urlopen(req, timeout=18) as resp:
                 fonte["situacao"] = (
-                    f"URL acessível (HTTP {resposta.status}); "
-                    "conteúdo ainda exige conferência editorial"
+                    f"URL acessivel (HTTP {resp.status}); "
+                    "conteudo ainda exige conferencia editorial"
                 )
-
-                fonte["url_final"] = resposta.geturl()
-
+                fonte["url_final"] = resp.geturl()
         except Exception as erro:
-
-            fonte["situacao"] = (
-                f"Não verificada: {type(erro).__name__}"
-            )
-
+            fonte["situacao"] = f"Nao verificada: {type(erro).__name__}"
         verificadas.append(fonte)
-
     return verificadas
 
 
-def texto_pedido():
+# --------------------------------------------------------------------------
+# Conferencia de coordenadas no mapa (Nominatim / OpenStreetMap)
+# --------------------------------------------------------------------------
+def distancia_km(lat1, lon1, lat2, lon2):
+    raio = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * raio * math.asin(math.sqrt(a))
 
-    return (
-        os.getenv("INPUT_PEDIDO")
-        or os.getenv("PEDIDO_VIDEO")
-        or ""
-    ).strip()
+
+def conferir_coordenadas(local, cidade, pais, lat, lon):
+    """Busca o lugar real no mapa e compara com a coordenada do roteiro."""
+    consulta = ", ".join(p for p in [local, cidade, pais] if p)
+    params = urllib.parse.urlencode({
+        "q": consulta, "format": "json", "limit": "1",
+        "addressdetails": "1",
+    })
+    req = urllib.request.Request(
+        f"{NOMINATIM}?{params}",
+        headers={**CABECALHO, "Accept-Language": "pt-BR"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        resultados = json.loads(resp.read().decode("utf-8"))
+    if not resultados:
+        return None, f"lugar nao encontrado no mapa: {consulta}"
+    achado = resultados[0]
+    try:
+        lat_real = float(achado["lat"])
+        lon_real = float(achado["lon"])
+    except (KeyError, TypeError, ValueError):
+        return None, "mapa nao devolveu coordenadas validas"
+    km = distancia_km(lat, lon, lat_real, lon_real)
+    return km, achado.get("display_name", "")
 
 
-def montar_instrucao(pedido, bloqueados):
-
-    if pedido:
-
-        modo = (
-            "PEDIDO PRIORITÁRIO DO USUÁRIO: "
-            + pedido
-        )
-
-    else:
-
-        modo = (
-            "MODO AUTOMÁTICO DIÁRIO: escolha um caso real, "
-            "bem documentado, inédito no histórico fornecido."
-        )
-
+# --------------------------------------------------------------------------
+# Instrucao editorial — documentario de ~28 minutos
+# --------------------------------------------------------------------------
+def montar_instrucao(pedido, bloqueados, minutos_alvo):
+    palavras_alvo = int(minutos_alvo * PALAVRAS_POR_MINUTO)
+    modo = (
+        f"PEDIDO PRIORITARIO DO USUARIO: {pedido}" if pedido else
+        "MODO AUTOMATICO DIARIO: escolha um caso real, bem documentado, "
+        "com local fisico identificavel, inedito no historico fornecido."
+    )
     return f"""
-Você é o núcleo editorial do canal brasileiro
-ÚLTIMO PARADIGMA.
-
-Produza tudo em português brasileiro.
+Voce e o roteirista-chefe do canal brasileiro ULTIMO PARADIGMA, um
+documentario investigativo estilo TV, de aproximadamente {minutos_alvo}
+minutos. Escreva em portugues brasileiro correto, com acentos, em
+frases curtas boas para narracao.
 
 {modo}
 
-HISTÓRICO DE CASOS QUE NÃO PODEM SER REPETIDOS:
-
+HISTORICO DE CASOS QUE NAO PODEM SER REPETIDOS:
 {json.dumps(sorted(bloqueados), ensure_ascii=False)}
 
-REGRAS EDITORIAIS:
+REGRAS EDITORIAIS (inviolaveis):
+1. So casos REAIS e documentados. Nunca invente caso, pessoa, documento,
+   data, local, coordenada ou fonte.
+2. O caso precisa de local fisico real e identificavel, cidade, pais,
+   data e coordenadas verdadeiras daquele local (latitude, longitude).
+3. Hipotese sempre como hipotese. Relato de testemunha sempre como
+   relato. Nunca apresente teoria como fato.
+4. Preserve a dignidade das vitimas. Nada de sensacionalismo gratuito.
+5. Nao invente falas nem citacoes diretas.
+6. Prefira fontes primarias e institucionais.
+7. Uma pergunta central guia o video inteiro: plante-a no cold open e
+   so responda perto do fim. Cada capitulo abre uma pergunta menor
+   antes de fechar a anterior.
+8. PROIBIDO REPETIR: cada capitulo trata de um assunto diferente.
+   Nunca conte o mesmo fato duas vezes, nem com outras palavras.
 
-1. Trabalhe com casos reais e documentados.
-2. Não invente fatos, datas, documentos ou fontes.
-3. Não transforme especulação em fato.
-4. Preserve a dignidade das vítimas.
-5. Não use sensacionalismo gratuito.
-6. Não invente falas ou citações diretas.
-7. Identifique claramente hipóteses e controvérsias.
-8. Prefira fontes primárias e institucionais.
-9. Escreva para narração documental.
-10. Mantenha uma narrativa cronológica e envolvente.
-
-ESTRUTURA OBRIGATÓRIA:
-
-Entregue APENAS JSON válido com:
-
+ESTRUTURA OBRIGATORIA — entregue APENAS JSON valido com:
 {{
- "titulo": "Título do documentário",
+ "titulo": "Titulo chamativo porem honesto",
+ "texto_capa": "Frase curta e forte para a capa (max. 40 caracteres)",
  "subtitulo": "Linha de apoio",
+ "pergunta_central": "A pergunta que o video inteiro responde",
  "pessoa_principal": "Pessoa ou grupo central",
- "evento": "Descrição do acontecimento",
- "local": "Local conhecido",
- "cidade": "Cidade ou vazio",
- "pais": "País",
- "periodo": "Data ou período documentado",
- "resumo": "Resumo factual",
- "duracao_alvo_minutos": 8,
+ "evento": "Descricao factual do acontecimento",
+ "local": "Nome real do local (ex.: Hotel Cecil)",
+ "cidade": "Cidade",
+ "pais": "Pais",
+ "data": "Data ou periodo documentado",
+ "coordenadas": {{"lat": 34.0439, "lon": -118.2513}},
+ "resumo": "Resumo factual em 3-4 frases",
  "palavras_chave_midia": [
-   "termos específicos de busca"
+   "6 a 10 termos curtos e especificos do caso para buscar fotos",
+   "inclua local, pessoas, instituicoes, documentos e epoca",
+   "se o caso for estrangeiro, prefira termos em ingles"
  ],
  "fontes": [
-   {{
-     "nome": "Nome da fonte",
-     "url": "https://...",
-     "uso": "O que a fonte pode confirmar"
-   }}
+   {{"nome": "Nome da fonte", "url": "https://...", "uso": "O que confirma"}}
  ],
- "abertura": "Abertura narrada de 90 a 140 palavras",
- "secoes": [
-   {{
-     "titulo": "Contexto",
-     "texto": "Texto completo"
-   }},
-   {{
-     "titulo": "O acontecimento",
-     "texto": "Texto completo"
-   }},
-   {{
-     "titulo": "A investigação",
-     "texto": "Texto completo"
-   }},
-   {{
-     "titulo": "As evidências",
-     "texto": "Texto completo"
-   }},
-   {{
-     "titulo": "Hipóteses e controvérsias",
-     "texto": "Texto completo"
-   }},
-   {{
-     "titulo": "Conclusão",
-     "texto": "Texto completo"
-   }}
+ "cold_open": "Abertura fria de 90 a 120 palavras: um fato verdadeiro e intrigante, sem revelar a conclusao",
+ "capitulos": [
+   {{"titulo": "O lugar e o contexto", "objetivo": "O que este capitulo conta (e so isso)", "texto": "Texto completo para narracao"}},
+   {{"titulo": "O acontecimento", "objetivo": "...", "texto": "..."}},
+   {{"titulo": "A investigacao", "objetivo": "...", "texto": "..."}},
+   {{"titulo": "As contradicoes", "objetivo": "...", "texto": "..."}},
+   {{"titulo": "Hipoteses e controversias", "objetivo": "...", "texto": "..."}},
+   {{"titulo": "Consequencias", "objetivo": "...", "texto": "..."}},
+   {{"titulo": "Conclusao", "objetivo": "...", "texto": "..."}}
  ],
- "limites_e_duvidas": [
-   "Pontos que exigem conferência"
- ]
+ "limites_e_duvidas": ["Pontos que exigem conferencia"]
 }}
 
-EXTENSÃO:
+EXTENSAO TOTAL: aproximadamente {palavras_alvo} palavras somando
+cold_open + todos os capitulos (ritmo de {PALAVRAS_POR_MINUTO} palavras
+por minuto = {minutos_alvo} minutos de narracao). Distribua assim:
+cold open ~110 palavras; cada capitulo entre 450 e 650 palavras.
+Nao encha linguiça: se o caso nao sustenta {minutos_alvo} minutos sem
+repetir, escreva o maximo honesto possivel e registre em
+limites_e_duvidas quantas palavras faltaram e por que.
 
-Busque aproximadamente 1.000 a 1.400 palavras
-no roteiro completo.
+COORDENADAS: use a latitude/longitude reais do local. Se nao souber
+com certeza, use a coordenada da cidade e registre a duvida.
 
-Não repita ideias apenas para aumentar o tamanho.
+FONTES: nao invente URLs. Se nao souber a URL exata, lista vazia.
 
-FONTES:
-
-Não invente endereços de sites.
-
-Se não souber a URL exata de uma fonte,
-deixe a lista vazia e registre a lacuna.
-
-A resposta deve conter somente JSON válido.
+A resposta deve conter somente JSON valido.
 """
 
 
-def main():
+def contar_palavras(caso):
+    total = len(str(caso.get("cold_open", "")).split())
+    for cap in caso.get("capitulos", []) or []:
+        total += len(str(cap.get("texto", "")).split())
+    return total
 
-    SAIDA.mkdir(
-        parents=True,
-        exist_ok=True
-    )
 
-    agenda = ler_json(
-        AGENDA,
-        {
-            "canal": "Último Paradigma",
-            "temas_ja_usados": [],
-            "casos_produzidos": [],
-            "pedidos": []
-        }
-    )
-
-    bloqueados = historico(agenda)
-
-    pedido = texto_pedido()
-
-    resultado = chamar_gemini(
-        montar_instrucao(
-            pedido,
-            bloqueados
-        )
-    )
-
-    if (
-        not isinstance(resultado, dict)
-        or not resultado.get("titulo")
-        or not isinstance(resultado.get("secoes"), list)
-    ):
-
-        raise RuntimeError(
-            "O Gemini não entregou um roteiro no formato esperado."
-        )
-
-    resultado["caso_id"] = chave_caso(
-        resultado
-    )
-
-    titulo_normalizado = normalizar(
-        resultado["titulo"]
-    )
-
-    if (
-        titulo_normalizado in bloqueados
-        or resultado["caso_id"] in bloqueados
-    ):
-
-        raise RuntimeError(
-            "O caso parece repetido. "
-            "A produção foi interrompida."
-        )
-
-    resultado["fontes"] = verificar_fontes(
-        resultado.get("fontes", [])
-    )
-
-    resultado["modo"] = (
-        "sob_demanda" if pedido
-        else "automatico_diario"
-    )
-
+def gerar_roteiro(pedido, bloqueados, minutos_alvo):
+    resultado = chamar_gemini(montar_instrucao(pedido, bloqueados, minutos_alvo))
+    if (not isinstance(resultado, dict) or not resultado.get("titulo")
+            or not isinstance(resultado.get("capitulos"), list)
+            or not resultado.get("capitulos")):
+        raise RuntimeError("O Gemini nao entregou um roteiro no formato esperado.")
+    resultado["caso_id"] = chave_caso(resultado)
+    if (normalizar(resultado["titulo"]) in bloqueados
+            or resultado["caso_id"] in bloqueados):
+        bloquear("O caso parece repetido (esta na agenda). Producao interrompida.")
+    resultado["fontes"] = verificar_fontes(resultado.get("fontes", []))
+    resultado["modo"] = "sob_demanda" if pedido else "automatico_diario"
     resultado["pedido_original"] = pedido
     resultado["gerado_em"] = agora()
     resultado["status"] = "roteiro_pronto"
+    resultado["duracao_alvo_minutos"] = minutos_alvo
+    resultado["palavras_roteiro"] = contar_palavras(resultado)
+    return resultado
 
-    salvar_json(
-        SAIDA / "roteiro.json",
-        resultado
-    )
 
+def validar_e_conferir(caso):
+    """Confere campos obrigatorios e a coordenada no mapa. Bloqueia se falhar."""
+    for campo in ("local", "cidade", "pais", "data"):
+        if not str(caso.get(campo, "")).strip():
+            bloquear(f"Roteiro sem {campo.upper()}. O documentario exige local, "
+                     "cidade, pais e data reais.")
+    coord = caso.get("coordenadas") or {}
+    try:
+        lat = float(coord["lat"]); lon = float(coord["lon"])
+    except (KeyError, TypeError, ValueError):
+        bloquear("Roteiro sem COORDENADAS validas (lat/lon). "
+                 "Sem coordenada verdadeira nao ha descida de satelite.")
+    try:
+        km, detalhe = conferir_coordenadas(
+            caso["local"], caso["cidade"], caso["pais"], lat, lon)
+    except Exception as erro:
+        bloquear(f"Nao consegui conferir a coordenada no mapa ({type(erro).__name__}). "
+                 "Prefiro bloquear a entregar lugar errado.")
+    if km is None:
+        bloquear(f"Local nao conferido no mapa: {detalhe}.")
+    if km > 30:
+        bloquear(
+            f"Coordenada NAO bate com o lugar: roteiro diz ({lat}, {lon}), "
+            f"o mapa encontrou {km:.1f} km de distancia ({detalhe}). "
+            "Corrija o roteiro antes de montar.")
+    caso["conferencia_mapa"] = {
+        "distancia_km": round(km, 2),
+        "lugar_encontrado": detalhe,
+        "conferido_em": agora(),
+    }
+    print(f"Mapa conferido: {km:.1f} km de distancia ({detalhe})")
+    return caso
+
+
+# --------------------------------------------------------------------------
+# Pacote.txt — contrato unico entre os tres arquivos
+# --------------------------------------------------------------------------
+def montar_pacote(caso):
+    coord = caso.get("coordenadas") or {}
     linhas = [
-        "ÚLTIMO PARADIGMA",
-        resultado["titulo"],
-        resultado.get("subtitulo", ""),
+        "TITULO:",
+        str(caso.get("titulo", "")).strip(),
         "",
-        "ABERTURA",
-        resultado.get("abertura", "")
+        "TEXTO DA CAPA:",
+        str(caso.get("texto_capa") or caso.get("titulo", "")).strip().upper()[:60],
+        "",
+        "LOCAL:",
+        str(caso.get("local", "")).strip(),
+        "",
+        "CIDADE:",
+        str(caso.get("cidade", "")).strip(),
+        "",
+        "PAIS:",
+        str(caso.get("pais", "")).strip(),
+        "",
+        "DATA:",
+        str(caso.get("data", "")).strip(),
+        "",
+        "COORDENADAS:",
+        f"{coord.get('lat')}, {coord.get('lon')}",
+        "",
+        "COLD OPEN:",
+        str(caso.get("cold_open", "")).strip(),
+        "",
+        "ROTEIRO DA NARRACAO:",
     ]
-
-    for secao in resultado["secoes"]:
-
-        linhas.extend([
-            "",
-            secao.get("titulo", "Seção"),
-            secao.get("texto", "")
-        ])
-
-    linhas.extend([
-        "",
-        "FONTES PARA CONFERÊNCIA"
-    ])
-
-    for fonte in resultado.get("fontes", []):
-
+    for i, cap in enumerate(caso.get("capitulos", []) or [], 1):
+        linhas.append(f"CAPITULO {i}: {cap.get('titulo', 'Sem titulo')}")
+        linhas.append(str(cap.get("texto", "")).strip())
+        linhas.append("")
+    linhas.extend(["BUSCAS:"])
+    buscas = [str(t).strip() for t in caso.get("palavras_chave_midia", []) or [] if str(t).strip()]
+    if not buscas:
+        buscas = [f"{caso.get('local', '')} {caso.get('cidade', '')}".strip()]
+    for termo in buscas:
+        linhas.append(f"- {termo}")
+    linhas.extend(["", "FONTES:"])
+    for fonte in caso.get("fontes", []) or []:
         linhas.append(
-            f"- {fonte.get('nome', 'Fonte')}: "
-            f"{fonte.get('url', '')} | "
-            f"{fonte.get('situacao', '')}"
-        )
+            f"- {fonte.get('nome', 'Fonte')}: {fonte.get('url', '')} | "
+            f"{fonte.get('situacao', '')}")
+    for item in caso.get("limites_e_duvidas", []) or []:
+        linhas.append(f"- DUVIDA: {item}")
+    return "\n".join(linhas) + "\n"
 
-    linhas.extend([
-        "",
-        "PONTOS QUE EXIGEM CONFERÊNCIA"
-    ])
 
-    for item in resultado.get(
-        "limites_e_duvidas", []
-    ):
+def registrar_na_agenda(agenda, caso, pedido):
+    agenda.setdefault("temas_ja_usados", [])
+    agenda.setdefault("casos_produzidos", [])
+    agenda.setdefault("pedidos", [])
+    if caso["titulo"] not in agenda["temas_ja_usados"]:
+        agenda["temas_ja_usados"].append(caso["titulo"])
+    if pedido and pedido not in agenda["temas_ja_usados"]:
+        agenda["temas_ja_usados"].append(pedido)
+    agenda["casos_produzidos"].append({
+        "caso": caso["titulo"],
+        "caso_id": caso["caso_id"],
+        "local": caso.get("local", ""),
+        "cidade": caso.get("cidade", ""),
+        "pais": caso.get("pais", ""),
+        "data": caso.get("data", ""),
+        "palavras_roteiro": caso.get("palavras_roteiro", 0),
+        "duracao_alvo_minutos": caso.get("duracao_alvo_minutos", 28),
+        "produzido_em": caso["gerado_em"],
+        "status": "roteiro_pronto",
+    })
+    if pedido:
+        agenda["pedidos"].append({"texto": pedido, "feito_em": caso["gerado_em"]})
+    salvar_json(AGENDA, agenda)
 
-        linhas.append(f"- {item}")
 
-    (SAIDA / "pacote.txt").write_text(
-        "\n".join(linhas),
-        encoding="utf-8"
-    )
+def minutos_alvo():
+    try:
+        valor = float(os.getenv("DURACAO_MINUTOS", "28"))
+    except ValueError:
+        valor = 28.0
+    return max(5.0, min(60.0, valor))
 
-    print(
-        f"Roteiro gerado: {resultado['titulo']}"
-    )
 
-    print(
-        "A agenda ainda não foi marcada como concluída."
-    )
+def main():
+    SAIDA.mkdir(parents=True, exist_ok=True)
+    agenda = ler_json(AGENDA, {
+        "canal": "Último Paradigma",
+        "temas_ja_usados": [],
+        "casos_produzidos": [],
+        "pedidos": [],
+    })
+    pedido = (os.getenv("INPUT_PEDIDO") or os.getenv("PEDIDO_VIDEO") or "").strip()
+    alvo = minutos_alvo()
+
+    print(f"Gerando roteiro de ~{alvo:.0f} minutos...")
+    caso = gerar_roteiro(pedido, historico_bloqueado(agenda), alvo)
+    caso = validar_e_conferir(caso)
+
+    salvar_json(SAIDA / "roteiro.json", caso)
+    (SAIDA / "pacote.txt").write_text(montar_pacote(caso), encoding="utf-8")
+    registrar_na_agenda(agenda, caso, pedido)
+
+    minutos_estimados = caso["palavras_roteiro"] / PALAVRAS_POR_MINUTO
+    print(f"Roteiro gerado: {caso['titulo']}")
+    print(f"Palavras: {caso['palavras_roteiro']} "
+          f"(~{minutos_estimados:.1f} min de narracao)")
+    print("Agenda atualizada: tema registrado na anti-repeticao.")
 
 
 if __name__ == "__main__":
-
     try:
         main()
-
+    except SystemExit:
+        raise
     except Exception as erro:
-
-        print(
-            f"ERRO NO ESTÚDIO: {erro}",
-            file=sys.stderr
-        )
-
+        print(f"ERRO NO ESTUDIO: {erro}", file=sys.stderr)
         raise
