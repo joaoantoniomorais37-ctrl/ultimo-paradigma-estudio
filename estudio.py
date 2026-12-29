@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-ESTUDIO ULTIMO PARADIGMA — O ESCRITOR (versao 28 minutos)
+ESTUDIO ULTIMO PARADIGMA — O ESCRITOR (meta 10-12 minutos, padrao 11)
 =========================================================
-Gera o roteiro de um documentario investigativo de ~28 minutos e grava
+Gera o roteiro de um documentario investigativo de 10 a 12 minutos
+(meta padrao: 11 minutos) e grava
 TUDO em saida/pacote.txt no formato que midia.py e montagem.py leem
 (contrato unico, documentado no topo do pacote).
 
@@ -14,12 +15,13 @@ Formato do pacote.txt (ordem fixa — NAO mudar sem avisar os outros):
 Entrada (variaveis de ambiente):
   GEMINI_API_KEY     obrigatoria
   INPUT_PEDIDO       pedido do Jarvis/ponte (vazio = caso automatico)
-  DURACAO_MINUTOS    alvo em minutos (padrao 28)
+  DURACAO_MINUTOS    alvo em minutos (padrao 11)
 
 Regras que este arquivo garante:
   - So casos reais e documentados, com local, cidade, pais, data e
     coordenadas verdadeiras do lugar.
-  - Roteiro de ~28 min (aprox. 3.800-4.200 palavras) em capitulos,
+  - Roteiro de 10-12 min (aprox. 1.400-1.800 palavras; padrao 11 min
+    = ~1.540 palavras) em capitulos,
     cada um com assunto diferente (anti-repeticao por capitulo).
   - Cold open separado (90-120 palavras) que planta a pergunta central.
   - Coordenada conferida no mapa (Nominatim/OpenStreetMap) antes de
@@ -227,7 +229,7 @@ def conferir_coordenadas(local, cidade, pais, lat, lon):
 
 
 # --------------------------------------------------------------------------
-# Instrucao editorial — documentario de ~28 minutos
+# Instrucao editorial — documentario de 10-12 minutos (padrao 11)
 # --------------------------------------------------------------------------
 def montar_instrucao(pedido, bloqueados, minutos_alvo):
     palavras_alvo = int(minutos_alvo * PALAVRAS_POR_MINUTO)
@@ -290,10 +292,8 @@ ESTRUTURA OBRIGATORIA — entregue APENAS JSON valido com:
    {{"titulo": "O lugar e o contexto", "objetivo": "O que este capitulo conta (e so isso)", "texto": "Texto completo para narracao"}},
    {{"titulo": "O acontecimento", "objetivo": "...", "texto": "..."}},
    {{"titulo": "A investigacao", "objetivo": "...", "texto": "..."}},
-   {{"titulo": "As contradicoes", "objetivo": "...", "texto": "..."}},
-   {{"titulo": "Hipoteses e controversias", "objetivo": "...", "texto": "..."}},
-   {{"titulo": "Consequencias", "objetivo": "...", "texto": "..."}},
-   {{"titulo": "Conclusao", "objetivo": "...", "texto": "..."}}
+   {{"titulo": "As contradicoes e hipoteses", "objetivo": "...", "texto": "..."}},
+   {{"titulo": "Consequencias e conclusao", "objetivo": "...", "texto": "..."}}
  ],
  "limites_e_duvidas": ["Pontos que exigem conferencia"]
 }}
@@ -301,7 +301,9 @@ ESTRUTURA OBRIGATORIA — entregue APENAS JSON valido com:
 EXTENSAO TOTAL: aproximadamente {palavras_alvo} palavras somando
 cold_open + todos os capitulos (ritmo de {PALAVRAS_POR_MINUTO} palavras
 por minuto = {minutos_alvo} minutos de narracao). Distribua assim:
-cold open ~110 palavras; cada capitulo entre 450 e 650 palavras.
+cold open ~110 palavras; cada capitulo entre 260 e 340 palavras
+(5 capitulos). Se o alvo pedido for outro, divida o total de palavras
+de forma proporcional entre os capitulos, sem repetir assunto.
 Nao encha linguiça: se o caso nao sustenta {minutos_alvo} minutos sem
 repetir, escreva o maximo honesto possivel e registre em
 limites_e_duvidas quantas palavras faltaram e por que.
@@ -444,7 +446,7 @@ def registrar_na_agenda(agenda, caso, pedido):
         "pais": caso.get("pais", ""),
         "data": caso.get("data", ""),
         "palavras_roteiro": caso.get("palavras_roteiro", 0),
-        "duracao_alvo_minutos": caso.get("duracao_alvo_minutos", 28),
+        "duracao_alvo_minutos": caso.get("duracao_alvo_minutos", 11),
         "produzido_em": caso["gerado_em"],
         "status": "roteiro_pronto",
     })
@@ -455,9 +457,9 @@ def registrar_na_agenda(agenda, caso, pedido):
 
 def minutos_alvo():
     try:
-        valor = float(os.getenv("DURACAO_MINUTOS", "28"))
+        valor = float(os.getenv("DURACAO_MINUTOS", "11"))
     except ValueError:
-        valor = 28.0
+        valor = 11.0
     return max(5.0, min(60.0, valor))
 
 
