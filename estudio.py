@@ -283,28 +283,56 @@ def distancia_km(lat1, lon1, lat2, lon2):
 
 
 def conferir_coordenadas(local, cidade, pais, lat, lon):
-    """Busca o lugar real no mapa e compara com a coordenada do roteiro."""
-    consulta = ", ".join(p for p in [local, cidade, pais] if p)
-    params = urllib.parse.urlencode({
-        "q": consulta, "format": "json", "limit": "1",
-        "addressdetails": "1",
-    })
-    req = urllib.request.Request(
-        f"{NOMINATIM}?{params}",
-        headers={**CABECALHO, "Accept-Language": "pt-BR"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        resultados = json.loads(resp.read().decode("utf-8"))
-    if not resultados:
-        return None, f"lugar nao encontrado no mapa: {consulta}"
-    achado = resultados[0]
-    try:
-        lat_real = float(achado["lat"])
-        lon_real = float(achado["lon"])
-    except (KeyError, TypeError, ValueError):
-        return None, "mapa nao devolveu coordenadas validas"
-    km = distancia_km(lat, lon, lat_real, lon_real)
-    return km, achado.get("display_name", "")
+    """Tenta nomes alternativos no OSM e compara os resultados com a coordenada.
+
+    Locais historicos/casas rurais podem nao estar cadastrados com o nome
+    exato. A busca amplia gradualmente, mas a validacao de distancia continua
+    obrigatoria no chamador (limite de 30 km).
+    """
+    partes = [str(x).strip() for x in (local, cidade, pais) if str(x or "").strip()]
+    consultas = []
+    for itens in (partes, [local, pais], [local], [cidade, pais]):
+        consulta = ", ".join(str(x).strip() for x in itens if str(x or "").strip())
+        if consulta and consulta not in consultas:
+            consultas.append(consulta)
+
+    candidatos = []
+    ultimo_detalhe = ""
+    for consulta in consultas:
+        params = urllib.parse.urlencode({
+            "q": consulta, "format": "json", "limit": "5",
+            "addressdetails": "1",
+        })
+        req = urllib.request.Request(
+            f"{NOMINATIM}?{params}",
+            headers={**CABECALHO, "Accept-Language": "en"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resultados = json.loads(resp.read().decode("utf-8"))
+        except Exception as erro:
+            ultimo_detalhe = f"falha na consulta '{consulta}': {erro}"
+            continue
+        for achado in resultados or []:
+            try:
+                lat_real = float(achado["lat"])
+                lon_real = float(achado["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            km = distancia_km(lat, lon, lat_real, lon_real)
+            nome = achado.get("display_name", consulta)
+            candidatos.append((km, nome, consulta))
+        # Se já achou resultado próximo, consultas mais abertas não são necessárias.
+        if candidatos and min(x[0] for x in candidatos) <= 30:
+            break
+        time.sleep(1.1)  # respeita o limite público do Nominatim
+
+    if not candidatos:
+        detalhe = ultimo_detalhe or "nenhum resultado para: " + " | ".join(consultas)
+        return None, f"lugar nao encontrado no mapa ({detalhe})"
+    melhor = min(candidatos, key=lambda x: x[0])
+    return melhor[0], f"{melhor[1]} [consulta: {melhor[2]}]"
+
 
 
 # --------------------------------------------------------------------------
