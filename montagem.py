@@ -1,25 +1,20 @@
-
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
-ULTIMO PARADIGMA — EDITOR DE DOCUMENTARIOS
+ÚLTIMO PARADIGMA — MONTADOR DE DOCUMENTÁRIOS
 
-Saida:
-- video.mp4: 1280x720, 30 FPS, H.264
-- capa.jpg
-- abertura.jpg
-- legendas.srt
-- narracao.wav
-- qualidade.txt
+Entradas:
+  saida/pacote.txt
+  saida/midia/foto_XX.jpg
+  saida/midia/creditos.txt
 
-Melhorias:
-- Corrige a ausencia de narracao_cold.wav.
-- Corrige os caminhos dos arquivos temporarios de voz.
-- Exportacao HD 720p com qualidade CRF 19.
-- Audio com normalizacao e limitador.
-- Conferencia tecnica do MP4 depois da montagem.
-- Mantem a verificacao de local e a protecao contra imagens PROVAVEIS.
+Saídas:
+  saida/video.mp4
+  saida/capa.jpg
+  saida/abertura.jpg
+  saida/legendas.srt
+  saida/qualidade.txt
 """
 
 import glob
@@ -27,9 +22,12 @@ import io
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -40,7 +38,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 
 # ============================================================
-# CONFIGURACAO
+# CONFIGURAÇÕES
 # ============================================================
 
 RAIZ = Path(__file__).resolve().parent
@@ -48,6 +46,7 @@ SAIDA = RAIZ / "saida"
 PASTA_MIDIA = SAIDA / "midia"
 PASTA_SATELITE = SAIDA / "satelite"
 PASTA_VOZ = RAIZ / "voz"
+PASTA_TEMP = SAIDA / "temporarios"
 
 CABECALHO = {
     "User-Agent": "UltimoParadigmaEstudio/4.0 (documentario)"
@@ -62,7 +61,7 @@ NOMINATIM = "https://nominatim.openstreetmap.org/search"
 
 ESRI_TILE = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/"
-    "World_Imagery/MapServer/tile/{z}/{x}/{y}"
+    "World_Imagery/MapServer/tile/{z}/{y}/{x}"
 )
 
 LARGURA = 1280
@@ -80,9 +79,67 @@ CRF_VIDEO = "19"
 PRESET_VIDEO = "medium"
 BITRATE_AUDIO = "192k"
 
+TENTATIVAS_REDE = 4
+
 
 # ============================================================
-# LEITURA DO PACOTE
+# REDE
+# ============================================================
+
+def requisitar(url, timeout=60):
+    ultimo_erro = None
+
+    for tentativa in range(1, TENTATIVAS_REDE + 1):
+        req = urllib.request.Request(
+            url,
+            headers=CABECALHO,
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+
+        except urllib.error.HTTPError as erro:
+            ultimo_erro = erro
+
+            if erro.code not in (408, 425, 429, 500, 502, 503, 504):
+                raise
+
+            if tentativa < TENTATIVAS_REDE:
+                espera = min(6 * tentativa, 40)
+
+                retry = erro.headers.get("Retry-After")
+                if retry:
+                    try:
+                        espera = max(
+                            espera,
+                            min(float(retry), 90),
+                        )
+                    except (TypeError, ValueError):
+                        pass
+
+                espera += random.uniform(0.3, 1.2)
+                print(f"  Nova tentativa de rede em {espera:.1f}s.")
+                time.sleep(espera)
+
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+        ) as erro:
+            ultimo_erro = erro
+
+            if tentativa < TENTATIVAS_REDE:
+                espera = 5 * tentativa + random.uniform(0.2, 1.0)
+                time.sleep(espera)
+
+    raise RuntimeError(
+        f"Falha de rede após {TENTATIVAS_REDE} tentativas: {ultimo_erro}"
+    )
+
+
+# ============================================================
+# PACOTE
 # ============================================================
 
 def secao(texto, inicio):
@@ -90,7 +147,7 @@ def secao(texto, inicio):
         inicio + r"[^\n]*:?\s*\n(.*?)(?=\n[A-ZÁÉÍÓÚÂÊÔÃÕÇ]"
         r"[A-ZÁÉÍÓÚÂÊÔÃÕÇ ]{3,}[^\n]*:|\Z)",
         texto,
-        re.S
+        re.S | re.I,
     )
     return m.group(1).strip() if m else ""
 
@@ -105,14 +162,14 @@ def bloquear(motivo):
 
     (SAIDA / "BLOQUEIO.txt").write_text(
         motivo + "\n",
-        encoding="utf-8"
+        encoding="utf-8",
     )
 
     raise SystemExit("BLOQUEADO: " + motivo)
 
 
 # ============================================================
-# CORRECAO DE PRONUNCIA
+# PRONÚNCIA
 # ============================================================
 
 TROCAS = [
@@ -168,7 +225,6 @@ TROCAS = [
 def corrigir(texto):
     for padrao, troca in TROCAS:
         texto = re.sub(padrao, troca, texto, flags=re.I)
-
     return texto
 
 
@@ -182,15 +238,12 @@ def executar(comando, descricao):
     processo = subprocess.run(
         comando,
         capture_output=True,
-        text=True
+        text=True,
     )
 
     if processo.returncode != 0:
-        detalhe = (processo.stderr or processo.stdout or "")[-5000:]
-
-        raise RuntimeError(
-            f"{descricao} falhou.\n{detalhe}"
-        )
+        detalhe = (processo.stderr or processo.stdout or "")[-6000:]
+        raise RuntimeError(f"{descricao} falhou:\n{detalhe}")
 
     return processo
 
@@ -199,7 +252,7 @@ def verificar_programas():
     for programa in ("ffmpeg", "ffprobe", "piper"):
         if shutil.which(programa) is None:
             bloquear(
-                f"Programa obrigatorio nao encontrado: {programa}"
+                f"Programa obrigatório não encontrado: {programa}"
             )
 
 
@@ -222,20 +275,28 @@ def duracao_audio(caminho):
         "-v", "error",
         "-show_entries", "format=duration",
         "-of", "csv=p=0",
-        str(caminho)
+        str(caminho),
     ]).decode().strip()
 
-    return float(resultado)
+    valor = float(resultado)
+
+    if valor <= 0:
+        raise RuntimeError(f"Áudio com duração inválida: {caminho}")
+
+    return valor
 
 
 def tempo_srt(segundos):
     ms = int(round(segundos * 1000))
 
-    h, ms = divmod(ms, 3600000)
-    m, ms = divmod(ms, 60000)
-    s, ms = divmod(ms, 1000)
+    horas, ms = divmod(ms, 3600000)
+    minutos, ms = divmod(ms, 60000)
+    segundos, ms = divmod(ms, 1000)
 
-    return "%02d:%02d:%02d,%03d" % (h, m, s, ms)
+    return (
+        f"{horas:02d}:{minutos:02d}:"
+        f"{segundos:02d},{ms:03d}"
+    )
 
 
 def quebrar(texto, limite):
@@ -256,35 +317,35 @@ def quebrar(texto, limite):
 
 
 def preparar_imagem(caminho, largura, altura, brilho, foco=0.5):
-    img = Image.open(caminho).convert("RGB")
+    with Image.open(caminho) as original:
+        img = original.convert("RGB")
 
     escala = max(
         largura / img.width,
-        altura / img.height
+        altura / img.height,
     )
 
     img = img.resize((
         int(img.width * escala) + 1,
-        int(img.height * escala) + 1
+        int(img.height * escala) + 1,
     ))
 
     x = int((img.width - largura) * foco)
     x = max(0, min(x, img.width - largura))
-
     y = (img.height - altura) // 2
 
     img = img.crop((
         x,
         y,
         x + largura,
-        y + altura
+        y + altura,
     ))
 
     return ImageEnhance.Brightness(img).enhance(brilho)
 
 
 # ============================================================
-# CONFERENCIA GEOGRAFICA
+# CONFERÊNCIA GEOGRÁFICA
 # ============================================================
 
 def distancia_km(lat1, lon1, lat2, lon2):
@@ -306,59 +367,89 @@ def distancia_km(lat1, lon1, lat2, lon2):
 
 
 def conferir_lugar(local, cidade, pais, lat, lon):
-    consulta = ", ".join(
-        p for p in [local, cidade, pais] if p
-    )
+    consultas = [
+        ", ".join(p for p in [local, cidade, pais] if p),
+        ", ".join(p for p in [local, pais] if p),
+    ]
 
-    params = urllib.parse.urlencode({
-        "q": consulta,
-        "format": "json",
-        "limit": "1",
-        "addressdetails": "1"
-    })
+    if "flannan" in local.lower() or "eilean" in local.lower():
+        consultas.extend([
+            "Flannan Isles Lighthouse, Scotland",
+            "Flannan Isles Lighthouse, Outer Hebrides, Scotland",
+        ])
 
-    req = urllib.request.Request(
-        f"{NOMINATIM}?{params}",
-        headers={
-            **CABECALHO,
-            "Accept-Language": "pt-BR"
-        }
-    )
+    resultados_validos = []
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        resultados = json.loads(
-            resp.read().decode("utf-8")
-        )
+    for consulta in dict.fromkeys(consultas):
+        parametros = urllib.parse.urlencode({
+            "q": consulta,
+            "format": "json",
+            "limit": "5",
+            "addressdetails": "1",
+        })
 
-    if not resultados:
+        url = f"{NOMINATIM}?{parametros}"
+
+        try:
+            dados = json.loads(
+                requisitar(url, timeout=35).decode("utf-8")
+            )
+
+        except Exception as erro:
+            print(f"Consulta de mapa falhou ({consulta}): {erro}")
+            time.sleep(1.2)
+            continue
+
+        for achado in dados or []:
+            try:
+                km = distancia_km(
+                    lat,
+                    lon,
+                    float(achado["lat"]),
+                    float(achado["lon"]),
+                )
+
+                resultados_validos.append((
+                    km,
+                    achado.get("display_name", consulta),
+                ))
+
+            except (KeyError, TypeError, ValueError):
+                continue
+
+        if resultados_validos and min(
+            item[0] for item in resultados_validos
+        ) <= 30:
+            break
+
+        time.sleep(1.2)
+
+    if not resultados_validos:
         bloquear(
-            f"Lugar nao encontrado no mapa: {consulta}"
+            f"Lugar não encontrado no mapa: {local}, {cidade}, {pais}"
         )
 
-    achado = resultados[0]
-
-    km = distancia_km(
-        lat,
-        lon,
-        float(achado["lat"]),
-        float(achado["lon"])
+    km, nome = min(
+        resultados_validos,
+        key=lambda item: item[0],
     )
 
     if km > 30:
         bloquear(
-            f"Coordenada a {km:.1f} km do lugar real. "
-            "Montagem interrompida."
+            f"Coordenada a {km:.1f} km do local procurado. "
+            f"Resultado do mapa: {nome}"
         )
 
-    return km, achado.get("display_name", "")
+    return km, nome
 
 
 # ============================================================
-# SATELITE
+# SATÉLITE
 # ============================================================
 
-def tile_xy(lat, lon, z):
-    n = 2 ** z
+def tile_xy(lat, lon, zoom):
+    lat = max(-85.0511, min(85.0511, lat))
+    n = 2 ** zoom
 
     x = int((lon + 180.0) / 360.0 * n)
 
@@ -376,90 +467,74 @@ def tile_xy(lat, lon, z):
     return x, y
 
 
-def baixar_tile(z, x, y):
+def baixar_tile(zoom, x, y):
     url = ESRI_TILE.format(
-        z=z,
+        z=zoom,
         x=x,
-        y=y
+        y=y,
     )
 
-    req = urllib.request.Request(
-        url,
-        headers=CABECALHO
-    )
-
-    with urllib.request.urlopen(req, timeout=40) as resp:
-        return resp.read()
+    return requisitar(url, timeout=45)
 
 
-def montar_mosaico(lat, lon, z, grade=3):
-    cx, cy = tile_xy(lat, lon, z)
+def montar_mosaico(lat, lon, zoom, grade=3):
+    centro_x, centro_y = tile_xy(lat, lon, zoom)
 
     tamanho = 256
 
     mosaico = Image.new(
         "RGB",
         (grade * tamanho, grade * tamanho),
-        (0, 0, 0)
+        (0, 0, 0),
     )
 
     meio = grade // 2
 
     for dy in range(-meio, grade - meio):
         for dx in range(-meio, grade - meio):
-
             dados = baixar_tile(
-                z,
-                cx + dx,
-                cy + dy
+                zoom,
+                centro_x + dx,
+                centro_y + dy,
             )
 
-            tile = Image.open(
-                io.BytesIO(dados)
-            ).convert("RGB")
+            with Image.open(io.BytesIO(dados)) as original:
+                tile = original.convert("RGB")
 
             mosaico.paste(
                 tile,
                 (
                     (dx + meio) * tamanho,
-                    (dy + meio) * tamanho
-                )
+                    (dy + meio) * tamanho,
+                ),
             )
 
     return mosaico
 
 
 def desenhar_pino(img):
-    d = ImageDraw.Draw(img, "RGBA")
+    desenho = ImageDraw.Draw(img, "RGBA")
 
     cx = img.width // 2
     cy = img.height // 2
 
-    for raio, cor in [
-        (150, (255, 210, 40, 180)),
-        (90, (255, 210, 40, 220))
-    ]:
-        d.ellipse(
-            [
-                cx - raio,
-                cy - raio,
-                cx + raio,
-                cy + raio
-            ],
-            outline=cor,
-            width=5
-        )
+    desenho.ellipse(
+        [cx - 150, cy - 150, cx + 150, cy + 150],
+        outline=(255, 210, 40, 180),
+        width=5,
+    )
 
-    d.ellipse(
-        [
-            cx - 14,
-            cy - 14,
-            cx + 14,
-            cy + 14
-        ],
+    desenho.ellipse(
+        [cx - 90, cy - 90, cx + 90, cy + 90],
+        outline=(255, 210, 40, 220),
+        width=5,
+    )
+
+    desenho.ellipse(
+        [cx - 14, cy - 14, cx + 14, cy + 14],
         fill=(255, 60, 40, 255),
         outline=(255, 255, 255, 255),
-        width=4
+        width=4,
     )
 
     return img
@@ -468,96 +543,86 @@ def desenhar_pino(img):
 def gerar_descida_satelite(lat, lon, local, cidade):
     PASTA_SATELITE.mkdir(
         parents=True,
-        exist_ok=True
+        exist_ok=True,
     )
 
     arquivos = []
 
-    try:
-        for i, z in enumerate([5, 9, 13, 16], 1):
-
-            mosaico = montar_mosaico(
-                lat,
-                lon,
-                z,
-                grade=3
-            )
-
-            if z == 16:
-                mosaico = desenhar_pino(mosaico)
-
-                d = ImageDraw.Draw(mosaico)
-
-                texto = (
-                    f"{local} - {cidade} | "
-                    f"{lat:.5f}, {lon:.5f}"
-                )
-
-                d.rectangle(
-                    [
-                        20,
-                        mosaico.height - 70,
-                        1100,
-                        mosaico.height - 18
-                    ],
-                    fill=(0, 0, 0)
-                )
-
-                d.text(
-                    (36, mosaico.height - 58),
-                    texto,
-                    font=fonte_imagem(25),
-                    fill=(255, 255, 255)
-                )
-
-                d.rectangle(
-                    [20, 18, 560, 66],
-                    fill=(0, 0, 0)
-                )
-
-                d.text(
-                    (36, 28),
-                    "Imagem: Esri World Imagery",
-                    font=fonte_imagem(28),
-                    fill=(255, 255, 255)
-                )
-
-            caminho = PASTA_SATELITE / f"zoom_{i:02d}.jpg"
-
-            mosaico.save(
-                caminho,
-                quality=92,
-                optimize=True
-            )
-
-            arquivos.append(caminho)
-
-    except Exception as erro:
-        bloquear(
-            f"Satelite incompleto: {type(erro).__name__}: {erro}"
+    for indice, zoom in enumerate([5, 9, 13, 16], start=1):
+        mosaico = montar_mosaico(
+            lat,
+            lon,
+            zoom,
+            grade=3,
         )
+
+        if zoom == 16:
+            mosaico = desenhar_pino(mosaico)
+            desenho = ImageDraw.Draw(mosaico)
+
+            texto = (
+                f"{local} - {cidade} | "
+                f"{lat:.5f}, {lon:.5f}"
+            )
+
+            desenho.rectangle(
+                [
+                    20,
+                    mosaico.height - 70,
+                    mosaico.width - 20,
+                    mosaico.height - 18,
+                ],
+                fill=(0, 0, 0, 220),
+            )
+
+            desenho.text(
+                (36, mosaico.height - 58),
+                texto,
+                font=fonte_imagem(25),
+                fill=(255, 255, 255),
+            )
+
+            desenho.text(
+                (25, 25),
+                "Imagem: Esri World Imagery",
+                font=fonte_imagem(22),
+                fill=(255, 255, 255),
+                stroke_width=2,
+                stroke_fill=(0, 0, 0),
+            )
+
+        caminho = PASTA_SATELITE / f"zoom_{indice:02d}.jpg"
+
+        mosaico.save(
+            caminho,
+            quality=92,
+            optimize=True,
+        )
+
+        arquivos.append(caminho)
 
     return arquivos
 
 
 # ============================================================
-# NARRACAO
+# NARRAÇÃO PIPER
 # ============================================================
 
 def baixar_voz():
     PASTA_VOZ.mkdir(
         parents=True,
-        exist_ok=True
+        exist_ok=True,
     )
 
     modelo = PASTA_VOZ / "pt_BR-faber-medium.onnx"
     configuracao = PASTA_VOZ / "pt_BR-faber-medium.onnx.json"
 
-    for destino, url in [
+    arquivos = [
         (modelo, VOZ_URL),
-        (configuracao, VOZ_URL + ".json")
-    ]:
+        (configuracao, VOZ_URL + ".json"),
+    ]
 
+    for destino, url in arquivos:
         if destino.exists() and destino.stat().st_size > 1000:
             continue
 
@@ -565,104 +630,116 @@ def baixar_voz():
             destino.suffix + ".tmp"
         )
 
-        req = urllib.request.Request(
+        temporario.unlink(missing_ok=True)
+
+        dados = requisitar(
             url,
-            headers=CABECALHO
+            timeout=300,
         )
 
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            with temporario.open("wb") as f:
-                shutil.copyfileobj(resp, f)
-
-        if temporario.stat().st_size < 1000:
-            temporario.unlink(missing_ok=True)
+        if len(dados) < 1000:
             raise RuntimeError(
-                "Arquivo de voz baixado parece incompleto."
+                f"Arquivo de voz incompleto: {destino.name}"
             )
 
+        temporario.write_bytes(dados)
         os.replace(temporario, destino)
 
-    return str(modelo)
+    return modelo
 
 
-def narrar(texto, caminho, rotulo=""):
+def caminho_temporario(caminho):
+    return caminho.with_name(
+        caminho.stem + ".tmp" + caminho.suffix
+    )
+
+
+def narrar(texto, destino, rotulo):
     modelo = baixar_voz()
 
+    PASTA_TEMP.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
     frases = [
-        f.strip()
-        for f in re.split(r"(?<=[.!?])\s+", texto)
-        if len(f.strip()) > 1
+        frase.strip()
+        for frase in re.split(r"(?<=[.!?])\s+", texto)
+        if len(frase.strip()) > 1
     ]
 
     if not frases:
         bloquear(
-            f"Nao existe texto para narrar: {rotulo}"
+            f"Não existe texto para narrar: {rotulo}"
         )
 
     pedacos = []
     tempos = []
 
-    for i, frase in enumerate(frases):
-
-        nome = (
-            f"pedaco_{rotulo}_{i:03d}.wav"
-            if rotulo
-            else f"pedaco_{i:03d}.wav"
+    for indice, frase in enumerate(frases):
+        pedaco = PASTA_TEMP / (
+            f"pedaco_{rotulo}_{indice:04d}.wav"
         )
-
-        pedaco = SAIDA / nome
 
         processo = subprocess.run(
             [
                 "piper",
-                "--model", modelo,
+                "--model", str(modelo),
                 "--length-scale", "1.02",
                 "--noise-scale", "0.45",
                 "--noise-w", "0.55",
                 "--sentence-silence", "0.30",
-                "--output_file", str(pedaco)
+                "--output_file", str(pedaco),
             ],
             input=corrigir(frase).encode("utf-8"),
-            capture_output=True
+            capture_output=True,
         )
 
         if processo.returncode != 0:
             erro = processo.stderr.decode(
                 errors="replace"
-            )[-1000:]
+            )[-2000:]
 
             raise RuntimeError(
-                f"Falha na voz: {erro}"
+                f"Falha ao gerar voz: {erro}"
             )
 
         if not pedaco.exists() or pedaco.stat().st_size < 100:
             raise RuntimeError(
-                "A voz gerou um arquivo vazio."
+                f"Piper gerou áudio vazio na frase {indice + 1}."
             )
 
         pedacos.append(pedaco)
 
         tempos.append((
             frase,
-            duracao_audio(pedaco)
+            duracao_audio(pedaco),
         ))
 
-    lista = SAIDA / f"lista_audio_{rotulo or 'principal'}.txt"
+    lista = PASTA_TEMP / f"lista_{rotulo}.txt"
 
-    # Caminhos absolutos: evita o erro de o FFmpeg procurar
-    # os arquivos temporarios na pasta errada.
     linhas = []
 
-    for p in pedacos:
-        caminho = str(p.resolve()).replace("'", "'\\''")
-        linhas.append(f"file '{caminho}'\n")
+    for pedaco in pedacos:
+        caminho_lista = str(
+            pedaco.resolve()
+        ).replace("'", "'\\''")
+
+        linhas.append(
+            f"file '{caminho_lista}'\n"
+        )
 
     lista.write_text(
         "".join(linhas),
-        encoding="utf-8"
+        encoding="utf-8",
     )
 
-    temporario_final = caminho_temporario(caminho)
+    # Importante: o destino é mantido separado dos caminhos
+    # temporários das frases. Isso evita sobrescrever a variável.
+    destino = Path(destino)
+    temporario_final = caminho_temporario(destino)
+
+    temporario_final.unlink(missing_ok=True)
 
     executar(
         [
@@ -673,155 +750,52 @@ def narrar(texto, caminho, rotulo=""):
             "-safe", "0",
             "-i", str(lista),
             "-c:a", "pcm_s16le",
-            str(temporario_final)
+            str(temporario_final),
         ],
-        f"Juntando narracao {rotulo or 'principal'}"
+        f"Juntando narração {rotulo}",
     )
+
+    if (
+        not temporario_final.exists()
+        or temporario_final.stat().st_size < 1000
+    ):
+        raise RuntimeError(
+            f"Áudio final da narração está vazio: {rotulo}"
+        )
 
     os.replace(
         temporario_final,
-        caminho
+        destino,
     )
 
-    for p in pedacos:
-        p.unlink(missing_ok=True)
+    for pedaco in pedacos:
+        pedaco.unlink(missing_ok=True)
 
     lista.unlink(missing_ok=True)
 
     print(
-        f"Narracao pronta: {rotulo or 'principal'} "
+        f"Narração pronta: {rotulo} "
         f"({len(frases)} frases)"
     )
 
     return tempos
 
 
-def caminho_temporario(caminho):
-    return caminho.with_name(
-        caminho.stem + ".tmp" + caminho.suffix
-    )
-
-
 # ============================================================
-# PLANEJAMENTO DAS FOTOS
-# ============================================================
-
-def planejar_segmentos(fotos, duracao_narracao):
-    segmentos = []
-    uso = Counter()
-
-    restante = duracao_narracao
-    indice = 0
-    guard = 0
-
-    while restante > 0.5 and guard < 10000:
-        guard += 1
-
-        disponiveis = [
-            f for f in fotos
-            if uso[f] < MAX_REUSO
-        ]
-
-        if not disponiveis:
-            break
-
-        ordenadas = sorted(
-            disponiveis,
-            key=lambda f: (
-                uso[f],
-                fotos.index(f)
-            )
-        )
-
-        foto = ordenadas[0]
-
-        ultima_chance = (
-            uso[foto] == MAX_REUSO - 1
-        )
-
-        capacidade_depois = 0
-
-        for f in fotos:
-            faltam = (
-                MAX_REUSO
-                - uso[f]
-                - (1 if f == foto else 0)
-            )
-
-            if faltam > 0:
-                capacidade_depois += faltam * CORTE_MAX
-
-        dur = min(
-            CORTE_MAX,
-            restante
-        )
-
-        if ultima_chance and len(disponiveis) == 1:
-            dur = restante
-
-        elif restante - dur > capacidade_depois:
-            if ultima_chance:
-                dur = max(
-                    0.5,
-                    restante - capacidade_depois
-                )
-
-        if (
-            0 < restante - dur < CORTE_MIN
-            and restante > dur
-            and (ultima_chance or len(disponiveis) == 1)
-        ):
-            dur = restante
-
-        dur = max(
-            0.5,
-            min(dur, restante)
-        )
-
-        foco = [
-            0.5,
-            0.2,
-            0.8,
-            0.35,
-            0.65
-        ][indice % 5]
-
-        segmentos.append((
-            foto,
-            dur,
-            foco
-        ))
-
-        uso[foto] += 1
-        restante -= dur
-        indice += 1
-
-    if restante > 1:
-        raise RuntimeError(
-            "Nao existem fotos suficientes para cobrir "
-            "toda a narracao sem ultrapassar o limite de reuso."
-        )
-
-    return segmentos, uso
-
-
-# ============================================================
-# VERIFICACAO DE FOTOS
+# FOTOS E PLANEJAMENTO
 # ============================================================
 
 def carregar_fotos_validas():
-    fotos = sorted(
-        glob.glob(str(PASTA_MIDIA / "foto_*.jpg"))
-    )
-
     fotos = [
-        Path(f)
-        for f in fotos
+        Path(caminho)
+        for caminho in sorted(
+            glob.glob(str(PASTA_MIDIA / "foto_*.jpg"))
+        )
     ]
 
     if not fotos:
         bloquear(
-            "Nenhuma foto encontrada. Montagem interrompida."
+            "Nenhuma foto encontrada em saida/midia."
         )
 
     creditos = PASTA_MIDIA / "creditos.txt"
@@ -832,8 +806,7 @@ def carregar_fotos_validas():
         for linha in creditos.read_text(
             encoding="utf-8"
         ).splitlines():
-
-            if "PROVAVEL" in linha.upper():
+            if "PROVÁVEL" in linha.upper() or "PROVAVEL" in linha.upper():
                 provaveis.add(
                     linha.split("|")[0].strip()
                 )
@@ -841,22 +814,88 @@ def carregar_fotos_validas():
         antes = len(fotos)
 
         fotos = [
-            f for f in fotos
-            if f.name not in provaveis
+            foto
+            for foto in fotos
+            if foto.name not in provaveis
         ]
 
         print(
-            "Fotos provaveis ignoradas: "
-            f"{antes - len(fotos)}"
+            f"Fotos prováveis ignoradas: {antes - len(fotos)}"
         )
 
     if not fotos:
         bloquear(
-            "Todas as fotos foram classificadas como PROVAVEIS. "
-            "Nao e seguro montar o documentario."
+            "Todas as imagens foram classificadas como prováveis."
         )
 
     return fotos
+
+
+def planejar_segmentos(fotos, duracao_narracao):
+    segmentos = []
+    uso = Counter()
+
+    restante = duracao_narracao
+    indice = 0
+
+    while restante > 0.5:
+        disponiveis = [
+            foto
+            for foto in fotos
+            if uso[foto] < MAX_REUSO
+        ]
+
+        if not disponiveis:
+            raise RuntimeError(
+                "Não existem fotos suficientes para cobrir "
+                "a narração sem ultrapassar o limite de reutilização."
+            )
+
+        ordenadas = sorted(
+            disponiveis,
+            key=lambda foto: (
+                uso[foto],
+                fotos.index(foto),
+            ),
+        )
+
+        foto = ordenadas[0]
+
+        duracao = min(
+            CORTE_MAX,
+            restante,
+        )
+
+        if (
+            restante - duracao < CORTE_MIN
+            and restante > duracao
+        ):
+            duracao = restante
+
+        duracao = max(
+            0.5,
+            min(duracao, restante),
+        )
+
+        foco = [
+            0.5,
+            0.2,
+            0.8,
+            0.35,
+            0.65,
+        ][indice % 5]
+
+        segmentos.append((
+            foto,
+            duracao,
+            foco,
+        ))
+
+        uso[foto] += 1
+        restante -= duracao
+        indice += 1
+
+    return segmentos, uso
 
 
 # ============================================================
@@ -868,81 +907,80 @@ def gerar_capa(fotos, titulo, capa_texto):
         fotos[-1],
         LARGURA,
         ALTURA,
-        0.52
+        0.52,
     )
 
-    d = ImageDraw.Draw(img)
+    desenho = ImageDraw.Draw(img)
 
     linhas = quebrar(capa_texto, 18)
-
     y = ALTURA - 90 - len(linhas) * 100
 
     for linha in linhas:
-        d.text(
+        desenho.text(
             (64, y),
             linha,
             font=fonte_imagem(86),
             fill=(255, 210, 40),
             stroke_width=4,
-            stroke_fill=(0, 0, 0)
+            stroke_fill=(0, 0, 0),
         )
 
         y += 100
 
-    d.text(
+    desenho.text(
         (64, 44),
-        "ULTIMO PARADIGMA",
+        "ÚLTIMO PARADIGMA",
         font=fonte_imagem(38),
         fill=(255, 255, 255),
         stroke_width=2,
-        stroke_fill=(0, 0, 0)
+        stroke_fill=(0, 0, 0),
     )
 
     img.save(
         SAIDA / "capa.jpg",
         quality=94,
-        optimize=True
+        optimize=True,
     )
 
     img = preparar_imagem(
         fotos[0],
         LARGURA,
         ALTURA,
-        0.34
+        0.34,
     )
 
-    d = ImageDraw.Draw(img)
+    desenho = ImageDraw.Draw(img)
 
-    d.text(
+    desenho.text(
         (LARGURA // 2, 280),
-        "ULTIMO PARADIGMA",
+        "ÚLTIMO PARADIGMA",
         font=fonte_imagem(76),
         fill=(255, 210, 40),
         stroke_width=3,
         stroke_fill=(0, 0, 0),
-        anchor="mm"
+        anchor="mm",
     )
 
-    d.line(
+    desenho.line(
         [
             (LARGURA // 2 - 330, 355),
-            (LARGURA // 2 + 330, 355)
+            (LARGURA // 2 + 330, 355),
         ],
         fill=(255, 210, 40),
-        width=4
+        width=4,
     )
 
     y = 430
 
     for linha in quebrar(titulo.upper(), 34)[:3]:
-        d.text(
+        desenho.text(
             (LARGURA // 2, y),
             linha,
             font=fonte_imagem(52),
             fill=(255, 255, 255),
             stroke_width=3,
             stroke_fill=(0, 0, 0),
-            anchor="mm"
+            anchor="mm",
         )
 
         y += 75
@@ -950,7 +988,7 @@ def gerar_capa(fotos, titulo, capa_texto):
     img.save(
         SAIDA / "abertura.jpg",
         quality=94,
-        optimize=True
+        optimize=True,
     )
 
 
@@ -963,67 +1001,52 @@ def gerar_legendas(tempos_cold, tempos_corpo, inicio_corpo):
     numero = 0
     linhas_srt = []
 
-    for frase, dur in tempos_cold:
-        partes = quebrar(
-            corrigir(frase),
-            52
-        )
+    blocos = [
+        (tempos_cold, 0.0),
+        (tempos_corpo, inicio_corpo),
+    ]
 
-        passo = dur / max(1, len(partes))
+    for tempos, inicio in blocos:
+        relogio = inicio
 
-        for parte in partes:
-            numero += 1
+        for frase, duracao in tempos:
+            partes = quebrar(
+                corrigir(frase),
+                52,
+            )
 
-            linhas_srt.append((
-                numero,
-                relogio,
-                relogio + passo,
-                parte
-            ))
+            passo = duracao / max(1, len(partes))
 
-            relogio += passo
+            for parte in partes:
+                numero += 1
 
-    relogio = inicio_corpo
+                linhas_srt.append((
+                    numero,
+                    relogio,
+                    relogio + passo,
+                    parte,
+                ))
 
-    for frase, dur in tempos_corpo:
-        partes = quebrar(
-            corrigir(frase),
-            52
-        )
-
-        passo = dur / max(1, len(partes))
-
-        for parte in partes:
-            numero += 1
-
-            linhas_srt.append((
-                numero,
-                relogio,
-                relogio + passo,
-                parte
-            ))
-
-            relogio += passo
+                relogio += passo
 
     destino = SAIDA / "legendas.srt"
 
     with destino.open(
         "w",
-        encoding="utf-8"
-    ) as f:
-
-        for nro, ini, fim, txt in linhas_srt:
-            f.write(
-                f"{nro}\n"
-                f"{tempo_srt(ini)} --> {tempo_srt(fim)}\n"
-                f"{txt}\n\n"
+        encoding="utf-8",
+    ) as arquivo:
+        for numero, inicio, fim, texto in linhas_srt:
+            arquivo.write(
+                f"{numero}\n"
+                f"{tempo_srt(inicio)} --> {tempo_srt(fim)}\n"
+                f"{texto}\n\n"
             )
 
     return destino
 
 
 # ============================================================
-# FILTRO DE TEXTO PARA FFMPEG
+# FILTROS FFMPEG
 # ============================================================
 
 def escapar_filtro(texto):
@@ -1039,28 +1062,34 @@ def escapar_filtro(texto):
     )
 
 
-# ============================================================
-# CONSTRUCAO DO VIDEO
-# ============================================================
-
-def montar_video(segmentos, total, inicio_corpo, total_cold,
-                 titulo, ident, legenda):
+def montar_video(
+    segmentos,
+    total,
+    inicio_corpo,
+    total_cold,
+    titulo,
+    identificacao,
+    legenda,
+):
+    if not segmentos:
+        raise RuntimeError(
+            "Não existem segmentos para montar o vídeo."
+        )
 
     entradas = []
     filtros = []
 
-    for i, (arquivo, dur, foco, tipo) in enumerate(segmentos):
-
-        entradas += [
+    for indice, (arquivo, duracao, foco, tipo) in enumerate(segmentos):
+        entradas.extend([
             "-loop", "1",
-            "-t", f"{dur:.3f}",
-            "-i", str(arquivo)
-        ]
+            "-t", f"{duracao:.3f}",
+            "-i", str(arquivo),
+        ])
 
         if tipo == "satelite":
             zoom = "zoompan=z='min(zoom+0.0006,1.08)'"
 
-        elif i % 2 == 1:
+        elif indice % 2 == 1:
             zoom = "zoompan=z='min(zoom+0.0009,1.14)'"
 
         elif tipo == "foto":
@@ -1072,69 +1101,68 @@ def montar_video(segmentos, total, inicio_corpo, total_cold,
         else:
             zoom = "zoompan=z='min(zoom+0.0010,1.16)'"
 
-        frames = max(
+        quadros = max(
             1,
-            int(round(dur * FPS))
+            int(round(duracao * FPS)),
         )
 
         filtros.append(
-            f"[{i}:v]"
+            f"[{indice}:v]"
             "scale=1600:900:force_original_aspect_ratio=increase,"
             "crop=1600:900,"
             "format=rgb24,"
-            f"{zoom}:d={frames}:"
+            f"{zoom}:d={quadros}:"
             "x='iw/2-(iw/zoom/2)':"
             "y='ih/2-(ih/zoom/2)':"
             f"s={LARGURA}x{ALTURA}:fps={FPS},"
             "eq=contrast=1.07:saturation=0.80,"
             "colorbalance=rs=-0.03:bs=0.05:rh=0.04:bh=-0.03,"
             "format=yuv420p,setsar=1"
-            f"[v{i}]"
+            f"[v{indice}]"
         )
 
     atual = "v0"
     acumulado = segmentos[0][1]
 
-    for i in range(1, len(segmentos)):
-        offset = acumulado - TRANSICAO
+    for indice in range(1, len(segmentos)):
+        deslocamento = acumulado - TRANSICAO
 
         filtros.append(
-            f"[{atual}][v{i}]"
-            f"xfade=transition=fade:"
+            f"[{atual}][v{indice}]"
+            "xfade=transition=fade:"
             f"duration={TRANSICAO}:"
-            f"offset={offset:.3f}"
-            f"[x{i}]"
+            f"offset={deslocamento:.3f}"
+            f"[x{indice}]"
         )
 
         acumulado += (
-            segmentos[i][1] - TRANSICAO
+            segmentos[indice][1] - TRANSICAO
         )
 
-        atual = f"x{i}"
+        atual = f"x{indice}"
 
     fonte = (
         "/usr/share/fonts/truetype/dejavu/"
         "DejaVuSans-Bold.ttf"
     )
 
-    if not os.path.exists(fonte):
-        fonte = ""
+    fonte_parametro = ""
 
-    fonte_parametro = (
-        f"fontfile='{escapar_filtro(fonte)}':"
-        if fonte else ""
-    )
+    if os.path.exists(fonte):
+        fonte_parametro = (
+            f"fontfile='{escapar_filtro(fonte)}':"
+        )
 
     titulo_filtro = escapar_filtro(
         titulo.replace("'", "")[:65]
     )
 
-    ident_filtro = escapar_filtro(
-        ident.replace("'", "")[:100]
+    identificacao_filtro = escapar_filtro(
+        identificacao.replace("'", "")[:100]
     )
 
     legenda_filtro = escapar_filtro(
-        str(legenda.resolve())
+        str(Path(legenda).resolve())
     )
 
     filtros.append(
@@ -1149,7 +1177,7 @@ def montar_video(segmentos, total, inicio_corpo, total_cold,
         "borderw=2:bordercolor=black:"
         "x=42:y=15,"
         f"drawtext={fonte_parametro}"
-        f"text='{ident_filtro}':"
+        f"text='{identificacao_filtro}':"
         "fontsize=19:fontcolor=0xFFD200:"
         "borderw=2:bordercolor=black:"
         "x=42:y=h-82,"
@@ -1159,77 +1187,73 @@ def montar_video(segmentos, total, inicio_corpo, total_cold,
         "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
         "Outline=2,Alignment=2,MarginV=70',"
         "fade=t=in:st=0:d=0.8,"
-        f"fade=t=out:st={max(0,total-1.5):.3f}:d=1.2"
+        f"fade=t=out:st={max(0, total - 1.5):.3f}:d=1.2"
         "[video_final]"
     )
 
-    # --------------------------------------------------------
-    # AUDIO
-    # --------------------------------------------------------
+    # Áudio: todas as fontes ambientes recebem a duração total.
+    quantidade_imagens = len(segmentos)
 
-    n = len(segmentos)
+    indice_corpo = quantidade_imagens
 
-    tem_cold = (
-        SAIDA / "narracao_cold.wav"
-    ).exists() and total_cold > 0.1
-
-    indice_corpo = n
-
-    entradas += [
+    entradas.extend([
         "-i",
-        str(SAIDA / "narracao_corpo.wav")
-    ]
+        str(SAIDA / "narracao_corpo.wav"),
+    ])
 
-    indice_drone1 = n + 1
+    indice_drone1 = quantidade_imagens + 1
 
-    entradas += [
+    entradas.extend([
         "-f", "lavfi",
         "-t", f"{total:.3f}",
-        "-i", "sine=frequency=55"
-    ]
+        "-i", "sine=frequency=55",
+    ])
 
-    indice_drone2 = n + 2
+    indice_drone2 = quantidade_imagens + 2
 
-    entradas += [
+    entradas.extend([
         "-f", "lavfi",
         "-t", f"{total:.3f}",
-        "-i", "sine=frequency=82.41"
-    ]
+        "-i", "sine=frequency=82.41",
+    ])
 
-    indice_vento = n + 3
+    indice_vento = quantidade_imagens + 3
 
-    entradas += [
+    entradas.extend([
         "-f", "lavfi",
         "-t", f"{total:.3f}",
-        "-i", "anoisesrc=d=0.9:c=white:r=1200:a=0.25"
-    ]
+        "-i", f"anoisesrc=d={total:.3f}:c=white:r=1200:a=0.25",
+    ])
 
-    indice_piano = n + 4
+    indice_piano = quantidade_imagens + 4
 
-    entradas += [
+    entradas.extend([
         "-f", "lavfi",
         "-t", f"{total:.3f}",
-        "-i", "sine=frequency=220"
-    ]
+        "-i", "sine=frequency=220",
+    ])
 
     filtros.append(
         f"[{indice_corpo}:a]"
-        f"adelay={int(inicio_corpo*1000)}|"
-        f"{int(inicio_corpo*1000)},"
+        f"adelay={int(inicio_corpo * 1000)}|"
+        f"{int(inicio_corpo * 1000)},"
         "volume=1.0[vozcorpo]"
     )
 
-    fontes_audio = [
-        "[vozcorpo]"
-    ]
+    fontes_audio = ["[vozcorpo]"]
+
+    tem_cold = (
+        (SAIDA / "narracao_cold.wav").exists()
+        and total_cold > 0.1
+    )
 
     if tem_cold:
-        indice_cold = n + 5
+        indice_cold = quantidade_imagens + 5
 
-        entradas += [
+        entradas.extend([
             "-i",
-            str(SAIDA / "narracao_cold.wav")
-        ]
+            str(SAIDA / "narracao_cold.wav"),
+        ])
 
         filtros.append(
             f"[{indice_cold}:a]"
@@ -1238,38 +1262,31 @@ def montar_video(segmentos, total, inicio_corpo, total_cold,
 
         fontes_audio.append("[vozcold]")
 
-    filtros.append(
-        f"[{indice_drone1}:a]"
-        "volume=0.025,lowpass=f=180[drone1]"
-    )
+    filtros.extend([
+        f"[{indice_drone1}:a]volume=0.025,lowpass=f=180[drone1]",
+        f"[{indice_drone2}:a]volume=0.012,lowpass=f=180[drone2]",
+        (
+            f"[{indice_vento}:a]"
+            "volume=0.025,lowpass=f=500,"
+            "afade=t=in:st=0:d=2,"
+            f"afade=t=out:st={max(0, total - 3):.3f}:d=3"
+            "[vento]"
+        ),
+        (
+            f"[{indice_piano}:a]"
+            "volume=0.008,"
+            "afade=t=in:st=0:d=3,"
+            f"afade=t=out:st={max(0, total - 4):.3f}:d=4"
+            "[piano]"
+        ),
+    ])
 
-    filtros.append(
-        f"[{indice_drone2}:a]"
-        "volume=0.012,lowpass=f=180[drone2]"
-    )
-
-    filtros.append(
-        f"[{indice_vento}:a]"
-        "volume=0.025,lowpass=f=500,"
-        "afade=t=in:st=0:d=2,"
-        f"afade=t=out:st={max(0,total-3):.3f}:d=3"
-        "[vento]"
-    )
-
-    filtros.append(
-        f"[{indice_piano}:a]"
-        "volume=0.008,"
-        "afade=t=in:st=0:d=3,"
-        f"afade=t=out:st={max(0,total-4):.3f}:d=4"
-        "[piano]"
-    )
-
-    fontes_audio += [
+    fontes_audio.extend([
         "[drone1]",
         "[drone2]",
         "[vento]",
-        "[piano]"
-    ]
+        "[piano]",
+    ])
 
     if tem_cold:
         filtros.append(
@@ -1283,11 +1300,9 @@ def montar_video(segmentos, total, inicio_corpo, total_cold,
 
         fontes_audio.append("[batimento]")
 
-    entradas_audio = "".join(fontes_audio)
-
     filtros.append(
-        f"{entradas_audio}"
-        f"amix=inputs={len(fontes_audio)}:"
+        "".join(fontes_audio)
+        + f"amix=inputs={len(fontes_audio)}:"
         "duration=longest:"
         "dropout_transition=0,"
         "loudnorm=I=-16:TP=-1.5:LRA=11,"
@@ -1315,17 +1330,17 @@ def montar_video(segmentos, total, inicio_corpo, total_cold,
         "-ar", "48000",
         "-movflags", "+faststart",
         "-t", f"{total:.3f}",
-        str(SAIDA / "video.mp4")
+        str(SAIDA / "video.mp4"),
     ]
 
     executar(
         comando,
-        "Renderizando documentario em HD 720p"
+        "Renderizando documentário em HD 720p",
     )
 
 
 # ============================================================
-# CONFERENCIA TECNICA DO VIDEO
+# CONFERÊNCIA TÉCNICA
 # ============================================================
 
 def conferir_video(caminho):
@@ -1336,7 +1351,7 @@ def conferir_video(caminho):
         "format=duration,size:"
         "stream=codec_type,codec_name,width,height,r_frame_rate",
         "-of", "json",
-        str(caminho)
+        str(caminho),
     ]).decode("utf-8")
 
     dados = json.loads(resultado)
@@ -1346,70 +1361,58 @@ def conferir_video(caminho):
 
     video = next(
         (
-            s for s in streams
-            if s.get("codec_type") == "video"
+            stream for stream in streams
+            if stream.get("codec_type") == "video"
         ),
-        None
+        None,
     )
 
     audio = next(
         (
-            s for s in streams
-            if s.get("codec_type") == "audio"
+            stream for stream in streams
+            if stream.get("codec_type") == "audio"
         ),
-        None
+        None,
     )
 
     if not video:
-        bloquear(
-            "O MP4 nao possui faixa de video valida."
-        )
+        bloquear("O MP4 não possui faixa de vídeo válida.")
 
     if not audio:
-        bloquear(
-            "O MP4 nao possui faixa de audio valida."
-        )
+        bloquear("O MP4 não possui faixa de áudio válida.")
 
     largura = int(video.get("width", 0))
     altura = int(video.get("height", 0))
 
-    if largura != LARGURA or altura != ALTURA:
+    if (largura, altura) != (LARGURA, ALTURA):
         bloquear(
-            f"Resolucao incorreta: {largura}x{altura}. "
-            "Esperado: 1280x720."
+            f"Resolução incorreta: {largura}x{altura}. "
+            f"Esperado: {LARGURA}x{ALTURA}."
         )
 
     if video.get("codec_name") != "h264":
-        bloquear(
-            "Codec de video inesperado. Esperado: H.264."
-        )
+        bloquear("Codec de vídeo inesperado. Esperado: H.264.")
 
     if audio.get("codec_name") != "aac":
-        bloquear(
-            "Codec de audio inesperado. Esperado: AAC."
-        )
+        bloquear("Codec de áudio inesperado. Esperado: AAC.")
 
     duracao = float(formato.get("duration", 0))
     tamanho = int(formato.get("size", 0))
 
     if duracao < 30:
-        bloquear(
-            "Video final muito curto. Arquivo pode estar incompleto."
-        )
+        bloquear("Vídeo final muito curto ou incompleto.")
 
     if tamanho < 100000:
-        bloquear(
-            "Arquivo final muito pequeno. Possivel falha de renderizacao."
-        )
+        bloquear("Arquivo final muito pequeno.")
 
     return {
         "largura": largura,
         "altura": altura,
-        "fps": video.get("r_frame_rate", "nao informado"),
+        "fps": video.get("r_frame_rate", "não informado"),
         "codec_video": video.get("codec_name"),
         "codec_audio": audio.get("codec_name"),
         "duracao": duracao,
-        "tamanho": tamanho
+        "tamanho": tamanho,
     }
 
 
@@ -1420,40 +1423,36 @@ def conferir_video(caminho):
 def main():
     SAIDA.mkdir(
         parents=True,
-        exist_ok=True
+        exist_ok=True,
     )
 
     verificar_programas()
 
     if (SAIDA / "SEM_MIDIA_REAL.txt").exists():
         raise SystemExit(
-            "SEM MIDIA REAL: montagem bloqueada. "
-            "Confira saida/SEM_MIDIA_REAL.txt"
+            "Mídia real insuficiente. "
+            "Confira saida/SEM_MIDIA_REAL.txt."
         )
 
     pacote_path = SAIDA / "pacote.txt"
 
     if not pacote_path.exists():
         bloquear(
-            "Pacote nao encontrado. Rode estudio.py primeiro."
+            "Pacote não encontrado. Execute estudio.py primeiro."
         )
 
     pacote = pacote_path.read_text(
-        encoding="utf-8"
+        encoding="utf-8",
     )
 
     fotos = carregar_fotos_validas()
 
-    print(
-        f"Fotos aprovadas para montagem: {len(fotos)}"
-    )
-
     titulo = (
         primeira_linha(pacote, "TITULO")
-        or "ULTIMO PARADIGMA"
+        or "ÚLTIMO PARADIGMA"
     )
 
-    capa_texto = (
+    texto_capa = (
         primeira_linha(pacote, "TEXTO DA CAPA")
         or titulo
     ).upper()[:60]
@@ -1470,42 +1469,39 @@ def main():
 
     cold_open = secao(
         pacote,
-        "COLD OPEN"
+        "COLD OPEN",
     )
 
     roteiro = secao(
         pacote,
-        "ROTEIRO DA NARRACAO"
+        "ROTEIRO DA NARRACAO",
     )
 
-    if not roteiro:
-        bloquear(
-            "Roteiro da narracao nao encontrado."
-        )
+    if not roteiro.strip():
+        bloquear("Roteiro da narração não encontrado.")
 
-    coord_txt = primeira_linha(
+    coordenadas = primeira_linha(
         pacote,
-        "COORDENADAS"
+        "COORDENADAS",
     )
 
     try:
-        lat_txt, lon_txt = [
-            p.strip()
-            for p in coord_txt.split(",")[:2]
+        latitude_txt, longitude_txt = [
+            parte.strip()
+            for parte in coordenadas.split(",")[:2]
         ]
 
-        lat = float(lat_txt)
-        lon = float(lon_txt)
+        latitude = float(latitude_txt)
+        longitude = float(longitude_txt)
 
-    except Exception:
-        bloquear(
-            "Coordenadas invalidas no pacote."
-        )
+    except (ValueError, TypeError):
+        bloquear("Coordenadas inválidas no pacote.")
 
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        bloquear(
-            "Coordenadas fora dos limites geograficos."
-        )
+    if not (
+        -90 <= latitude <= 90
+        and -180 <= longitude <= 180
+    ):
+        bloquear("Coordenadas fora dos limites geográficos.")
 
     print("Conferindo o local no mapa...")
 
@@ -1513,22 +1509,19 @@ def main():
         local,
         cidade,
         pais,
-        lat,
-        lon
+        latitude,
+        longitude,
     )
 
     print(
-        f"Local conferido: {km:.1f} km - {lugar_mapa}"
+        f"Local conferido: {km:.1f} km — {lugar_mapa}"
     )
 
-    # --------------------------------------------------------
-    # NARRACOES
-    # --------------------------------------------------------
-
+    # Narração principal.
     roteiro_limpo = re.sub(
         r"\s+",
         " ",
-        re.sub(r"\[[^\]]*\]", "", roteiro)
+        re.sub(r"\[[^\]]*\]", "", roteiro),
     ).strip()
 
     caminho_corpo = SAIDA / "narracao_corpo.wav"
@@ -1537,7 +1530,7 @@ def main():
     tempos_corpo = narrar(
         roteiro_limpo,
         caminho_corpo,
-        "corpo"
+        "corpo",
     )
 
     tempos_cold = []
@@ -1546,7 +1539,7 @@ def main():
         tempos_cold = narrar(
             re.sub(r"\s+", " ", cold_open).strip(),
             caminho_cold,
-            "cold"
+            "cold",
         )
     else:
         caminho_cold.unlink(missing_ok=True)
@@ -1557,9 +1550,7 @@ def main():
         else 0.0
     )
 
-    total_corpo = duracao_audio(
-        caminho_corpo
-    )
+    total_corpo = duracao_audio(caminho_corpo)
 
     inicio_corpo = (
         total_cold
@@ -1572,48 +1563,34 @@ def main():
         f"Corpo: {total_corpo:.1f}s"
     )
 
-    # --------------------------------------------------------
-    # SATELITE
-    # --------------------------------------------------------
-
-    print("Preparando descida de satelite...")
+    # Imagens de satélite.
+    print("Preparando descida de satélite...")
 
     satelite = gerar_descida_satelite(
-        lat,
-        lon,
+        latitude,
+        longitude,
         local,
-        cidade
+        cidade,
     )
 
-    # --------------------------------------------------------
-    # CAPA E ABERTURA
-    # --------------------------------------------------------
-
+    # Capa e abertura.
     gerar_capa(
         fotos,
         titulo,
-        capa_texto
+        texto_capa,
     )
 
-    print("Capa e abertura prontas.")
-
-    # --------------------------------------------------------
-    # LEGENDAS
-    # --------------------------------------------------------
-
+    # Legendas.
     legenda = gerar_legendas(
         tempos_cold,
         tempos_corpo,
-        inicio_corpo
+        inicio_corpo,
     )
 
-    # --------------------------------------------------------
-    # PLANOS
-    # --------------------------------------------------------
-
+    # Planejamento dos planos.
     corpo_segmentos, uso = planejar_segmentos(
         fotos,
-        total_corpo + 1.5
+        total_corpo + 1.5,
     )
 
     segmentos = []
@@ -1623,62 +1600,52 @@ def main():
             fotos[-1],
             total_cold + TRANSICAO,
             0.5,
-            "cold"
+            "cold",
         ))
 
     segmentos.append((
         SAIDA / "abertura.jpg",
         INTRO + TRANSICAO,
         0.5,
-        "vinheta"
+        "vinheta",
     ))
 
-    dur_satelite = DUR_SATELITE / len(satelite)
+    duracao_satelite = DUR_SATELITE / len(satelite)
 
     for arquivo in satelite:
         segmentos.append((
             arquivo,
-            dur_satelite + TRANSICAO,
+            duracao_satelite + TRANSICAO,
             0.5,
-            "satelite"
+            "satelite",
         ))
 
-    for foto, dur, foco in corpo_segmentos:
+    for foto, duracao, foco in corpo_segmentos:
         segmentos.append((
             foto,
-            dur,
+            duracao,
             foco,
-            "foto"
+            "foto",
         ))
 
     total = (
-        sum(s[1] for s in segmentos)
+        sum(segmento[1] for segmento in segmentos)
         - TRANSICAO * (len(segmentos) - 1)
     )
 
     if total <= 0:
-        bloquear(
-            "Duracao calculada do video invalida."
-        )
+        bloquear("Duração calculada do vídeo inválida.")
 
     print(
         f"Planos: {len(segmentos)} | "
-        f"Fotos unicas: {len(uso)} | "
-        f"Maior reuso: {max(uso.values()) if uso else 0}x"
+        f"Fotos únicas: {len(uso)} | "
+        f"Maior reutilização: {max(uso.values()) if uso else 0}x"
     )
 
-    # --------------------------------------------------------
-    # RENDERIZACAO
-    # --------------------------------------------------------
-
-    ident = " | ".join(
-        p for p in [
-            local,
-            cidade,
-            pais,
-            data
-        ]
-        if p
+    identificacao = " | ".join(
+        parte
+        for parte in [local, cidade, pais, data]
+        if parte
     )
 
     montar_video(
@@ -1687,67 +1654,62 @@ def main():
         inicio_corpo,
         total_cold,
         titulo,
-        ident,
-        legenda
+        identificacao,
+        legenda,
     )
 
-    # --------------------------------------------------------
-    # VALIDACAO FINAL
-    # --------------------------------------------------------
-
+    # Conferência final.
     video = SAIDA / "video.mp4"
 
     if not video.exists():
-        bloquear(
-            "O FFmpeg terminou, mas video.mp4 nao foi encontrado."
-        )
+        bloquear("O vídeo final não foi encontrado.")
 
     dados = conferir_video(video)
 
     tamanho_mb = round(
         dados["tamanho"] / 1048576,
-        2
+        2,
     )
 
-    duracao_min = dados["duracao"] / 60
+    duracao_minutos = dados["duracao"] / 60
 
     creditos_path = PASTA_MIDIA / "creditos.txt"
 
     creditos = (
         creditos_path.read_text(
-            encoding="utf-8"
+            encoding="utf-8",
         )[:5000]
         if creditos_path.exists()
-        else "Nao informado."
+        else "Não informado."
     )
 
     relatorio = [
-        "ULTIMO PARADIGMA — RELATORIO DE QUALIDADE",
+        "ÚLTIMO PARADIGMA — RELATÓRIO DE QUALIDADE",
         "",
-        f"Titulo: {titulo}",
-        f"Resolucao: {dados['largura']}x{dados['altura']}",
+        f"Título: {titulo}",
+        f"Resolução: {dados['largura']}x{dados['altura']}",
         f"Quadros por segundo: {dados['fps']}",
-        f"Codec de video: {dados['codec_video']}",
-        f"Codec de audio: {dados['codec_audio']}",
-        f"Duracao: {dados['duracao']:.1f} segundos",
-        f"Duracao em minutos: {duracao_min:.2f}",
+        f"Codec de vídeo: {dados['codec_video']}",
+        f"Codec de áudio: {dados['codec_audio']}",
+        f"Duração: {dados['duracao']:.1f} segundos",
+        f"Duração em minutos: {duracao_minutos:.2f}",
         f"Tamanho: {tamanho_mb} MB",
         f"Fotos aprovadas: {len(fotos)}",
-        f"Fotos unicas utilizadas: {len(uso)}",
-        f"Maior reuso por foto: {max(uso.values()) if uso else 0}x",
+        f"Fotos únicas utilizadas: {len(uso)}",
+        f"Maior reutilização: {max(uso.values()) if uso else 0}x",
         f"Quantidade de planos: {len(segmentos)}",
         f"Local conferido: {local} - {cidade} - {pais}",
-        f"Distancia da verificacao: {km:.2f} km",
+        f"Distância da verificação: {km:.2f} km",
         f"Resultado do mapa: {lugar_mapa}",
-        f"Coordenadas: {lat}, {lon}",
+        f"Coordenadas: {latitude}, {longitude}",
         "",
-        "CREDITOS DAS IMAGENS:",
+        "CRÉDITOS DAS IMAGENS:",
         creditos,
         "",
-        "SATELITE:",
+        "IMAGENS DE SATÉLITE:",
         "Esri World Imagery.",
         "",
-        "CONFIGURACAO DE EXPORTACAO:",
+        "EXPORTAÇÃO:",
         "1280x720 (HD)",
         "30 FPS",
         "H.264",
@@ -1755,27 +1717,31 @@ def main():
         "CRF 19",
         "Preset medium",
         "",
-        "VALIDACAO:",
-        "Faixa de video: OK",
-        "Faixa de audio: OK",
-        "Resolucao: OK",
+        "VALIDAÇÃO:",
+        "Faixa de vídeo: OK",
+        "Faixa de áudio: OK",
+        "Resolução: OK",
         "Arquivo MP4: OK",
     ]
 
     (SAIDA / "qualidade.txt").write_text(
         "\n".join(relatorio) + "\n",
-        encoding="utf-8"
+        encoding="utf-8",
     )
 
     print("")
     print("====================================")
-    print("DOCUMENTARIO FINALIZADO")
+    print("DOCUMENTÁRIO FINALIZADO")
     print("====================================")
     print(f"Arquivo: {video}")
-    print(f"Resolucao: {dados['largura']}x{dados['altura']}")
-    print(f"Duracao: {duracao_min:.2f} minutos")
+    print(
+        f"Resolução: {dados['largura']}x{dados['altura']}"
+    )
+    print(
+        f"Duração: {duracao_minutos:.2f} minutos"
+    )
     print(f"Tamanho: {tamanho_mb} MB")
-    print("Validacao tecnica: APROVADA")
+    print("Validação técnica: APROVADA")
     print("====================================")
 
 
@@ -1788,7 +1754,7 @@ if __name__ == "__main__":
 
     except Exception as erro:
         print(
-            f"ERRO NA MONTAGEM: {type(erro).__name__}: {erro}"
+            f"ERRO NA MONTAGEM: "
+            f"{type(erro).__name__}: {erro}"
         )
-
         raise
