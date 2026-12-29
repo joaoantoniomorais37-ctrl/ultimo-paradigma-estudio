@@ -1,3 +1,4 @@
+
 name: Estudio Ultimo Paradigma
 
 on:
@@ -8,7 +9,6 @@ on:
         required: false
         type: string
         default: ""
-
       duracao_minutos:
         description: "Duracao desejada em minutos."
         required: false
@@ -38,7 +38,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
 
       - name: Instalar dependencias Python
         run: |
@@ -83,15 +82,12 @@ jobs:
           test -s saida/legendas.srt
           test -s saida/qualidade.txt
 
-          echo "Todos os arquivos principais foram encontrados."
-
       - name: Guardar pacote para baixar
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pacote-do-video
-          path: |
-            saida/
+          path: saida/
           if-no-files-found: warn
           retention-days: 14
 
@@ -100,13 +96,10 @@ jobs:
         run: |
           git config user.name "jarvis-estudio"
           git config user.email "jarvis@ultimoparadigma.local"
-
           git add agenda.json
-
           if [ -f saida/roteiro.json ]; then
             git add saida/roteiro.json
           fi
-
           if git diff --cached --quiet; then
             echo "Nenhuma alteracao nova para salvar."
           else
