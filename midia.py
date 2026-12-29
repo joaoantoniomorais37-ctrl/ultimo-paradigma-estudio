@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-MIDIA — O CACADOR DE FOTOS (versao 28 minutos, relevancia rigorosa)
+MIDIA — O CACADOR DE FOTOS (relevancia rigorosa)
 ====================================================================
 Le saida/pacote.txt (secoes LOCAL, CIDADE, PAIS, COORDENADAS, BUSCAS),
 busca fotos REAIS do caso no Wikimedia Commons e baixa para saida/midia/.
@@ -27,7 +27,7 @@ Regras garantidas:
   - Classificacao e sempre "provavel pelo titulo" — nunca afirma que a
     foto retrata pessoa/acontecimento sem evidencia.
 
-Para um video de 28 minutos, quanto mais foto comprovadamente ligada
+Para um video de 10-12 minutos, quanto mais foto comprovadamente ligada
 ao caso, melhor: este arquivo baixa ate 40 candidatas validas (o editor
 usa as melhores e distribui os reuses ate 4x por foto).
 """
