@@ -128,6 +128,17 @@ def historico_bloqueado(agenda):
 # --------------------------------------------------------------------------
 # Gemini
 # --------------------------------------------------------------------------
+def _modelo_texto_ok(nome):
+    """Aceita so modelo de TEXTO estavel. Rejeita voz (tts), imagem, preview,
+    latest e customtools — esses davam 400/404/429 na foto do log."""
+    n = (nome or "").lower()
+    if not n.startswith("gemini-"):
+        return False
+    if any(x in n for x in ("tts", "image", "preview", "latest", "customtools", "embedding", "aqa")):
+        return False
+    return ("flash" in n or "pro" in n)
+
+
 def _listar_modelos(chave):
     """Pergunta pra propria API quais modelos existem (nome certo, sem chute)."""
     url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + urllib.parse.quote(chave)
@@ -138,39 +149,60 @@ def _listar_modelos(chave):
     for m in dados.get("models", []) or []:
         nome = str(m.get("name", ""))
         if nome.startswith("models/gemini-") and "generateContent" in (m.get("supportedGenerationMethods") or []):
-            nomes.append(nome.replace("models/", ""))
+            curto = nome.replace("models/", "")
+            if _modelo_texto_ok(curto):
+                nomes.append(curto)
     return nomes
+
+
+def _codigo_http(erro):
+    resp = getattr(erro, "code", None) or getattr(erro, "status", None)
+    if resp:
+        return int(resp)
+    m = re.search(r"HTTP Error (\d+)", str(erro))
+    return int(m.group(1)) if m else None
+
+
+def _detalhe_erro(erro):
+    """Le o corpo do erro HTTP (o Google explica o motivo ali dentro)."""
+    try:
+        corpo = erro.read()
+        if isinstance(corpo, bytes):
+            corpo = corpo.decode("utf-8", "replace")
+        corpo = " ".join(str(corpo).split())
+        return corpo[:400]
+    except Exception:
+        return str(erro)
 
 
 def chamar_gemini(instrucao, temperatura=0.55):
     chave = os.getenv("GEMINI_API_KEY", "").strip()
     if not chave:
         raise RuntimeError("Falta configurar GEMINI_API_KEY no GitHub.")
-    # 1) Descobre os nomes reais na API (o Google muda nome de modelo direto;
-    #    foi isso que dava HTTP 404 com nome chutado). 2) Se a listagem falhar,
-    #    usa a ordem de reserva abaixo.
     reserva = [MODELO, "gemini-2.5-flash-lite", "gemini-2.5-flash",
-               "gemini-2.0-flash-lite", "gemini-2.0-flash", "gemini-1.5-flash"]
+               "gemini-2.5-pro", "gemini-2.0-flash-lite", "gemini-2.0-flash"]
     try:
         descobertos = _listar_modelos(chave)
-        print(f"  [gemini] modelos disponiveis na API: {', '.join(descobertos[:12])}")
+        print(f"  [gemini] modelos de texto disponiveis: {', '.join(descobertos[:12])}")
     except Exception as erro:
         descobertos = []
         print(f"  [gemini] nao consegui listar modelos ({erro}); usando reserva.")
-    # Prioridade: flash estavel primeiro, depois o resto descoberto, depois reserva.
     def _peso(nome):
         n = nome.lower()
         if "2.5-flash-lite" in n: return 0
         if "2.5-flash" in n: return 1
-        if "2.0-flash-lite" in n: return 2
-        if "2.0-flash" in n: return 3
-        if "flash" in n: return 4
+        if "2.5-pro" in n: return 2
+        if "2.0-flash-lite" in n: return 3
+        if "2.0-flash" in n: return 4
+        if "flash" in n: return 5
         return 9
     modelos = []
     for m in sorted(descobertos, key=_peso) + reserva:
         m = (m or "").strip()
-        if m and m.startswith("gemini-") and m not in modelos:
+        if _modelo_texto_ok(m) and m not in modelos:
             modelos.append(m)
+    if not modelos:
+        modelos = ["gemini-2.5-flash-lite", "gemini-2.5-flash"]
     ultimo_erro = None
     for modelo in modelos:
         url = GEMINI_API.format(modelo=urllib.parse.quote(modelo))
@@ -183,23 +215,34 @@ def chamar_gemini(instrucao, temperatura=0.55):
                 "maxOutputTokens": 16384,
             },
         }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(corpo).encode("utf-8"),
-            headers={"Content-Type": "application/json", **CABECALHO},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                dados = json.loads(resp.read().decode("utf-8"))
-            partes = dados.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-            texto = "\n".join(p.get("text", "") for p in partes)
-            texto = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", texto, flags=re.I)
-            return json.loads(texto)
-        except Exception as erro:
-            ultimo_erro = erro
-            print(f"  [gemini] modelo {modelo} falhou: {erro}")
-            time.sleep(2)
+        # 429 (limite) e 503 (sobrecarga): espera e tenta o mesmo modelo de novo.
+        # 400/403/404: modelo nao serve pra isso, pula pro proximo na hora.
+        for tentativa in (1, 2, 3):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(corpo).encode("utf-8"),
+                headers={"Content-Type": "application/json", **CABECALHO},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    dados = json.loads(resp.read().decode("utf-8"))
+                partes = dados.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                texto = "\n".join(p.get("text", "") for p in partes)
+                texto = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", texto, flags=re.I)
+                print(f"  [gemini] respondeu com {modelo}")
+                return json.loads(texto)
+            except Exception as erro:
+                ultimo_erro = erro
+                codigo = _codigo_http(erro)
+                detalhe = _detalhe_erro(erro)
+                print(f"  [gemini] modelo {modelo} tentativa {tentativa} falhou HTTP {codigo}: {detalhe}")
+                if codigo in (429, 503) and tentativa < 3:
+                    espera_s = 20 * tentativa
+                    print(f"  [gemini] esperando {espera_s}s e tentando de novo...")
+                    time.sleep(espera_s)
+                    continue
+                break
     raise RuntimeError(f"Gemini nao respondeu em nenhum modelo: {ultimo_erro}")
 
 
