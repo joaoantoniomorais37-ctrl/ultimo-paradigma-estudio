@@ -4,68 +4,112 @@ on:
   workflow_dispatch:
     inputs:
       pedido:
-        description: "Pedido de video vindo do Jarvis (ponte). Vazio = caso automatico."
+        description: "Pedido de documentario enviado pelo Jarvis. Vazio = caso automatico."
         required: false
         type: string
         default: ""
+
       duracao_minutos:
-        description: "Duracao alvo em minutos (padrao 11; meta do canal 10-12)"
+        description: "Duracao desejada em minutos."
         required: false
         type: string
         default: "11"
+
 permissions:
   contents: write
 
 concurrency:
-  group: estudio
+  group: estudio-ultimo-paradigma
   cancel-in-progress: false
 
 jobs:
-  agentes:
+  producao:
+    name: Produzir documentario
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    steps:
-      - name: Pegar os arquivos da casa
-        uses: actions/checkout@v4
 
-      - name: Ligar o Python
+    steps:
+      - name: Baixar os arquivos do projeto
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Preparar Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
 
-      - name: Instalar voz desenho e tesoura de video
+      - name: Instalar dependencias Python
         run: |
-          pip install piper-tts pillow
+          python -m pip install --upgrade pip
+          python -m pip install piper-tts pillow
+
+      - name: Instalar ferramentas de video e fontes
+        run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
 
-      - name: 1) Escritor - roteiro do documentario
+      - name: Conferir ferramentas instaladas
+        run: |
+          python --version
+          ffmpeg -version
+          ffprobe -version
+          piper --help
+
+      - name: 1 - Gerar roteiro
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           INPUT_PEDIDO: ${{ inputs.pedido }}
           DURACAO_MINUTOS: ${{ inputs.duracao_minutos }}
-        run: python estudio.py
+        run: |
+          python -u estudio.py
 
-      - name: 2) Cacador de fotos reais
-        run: python midia.py
+      - name: 2 - Buscar e validar imagens
+        run: |
+          python -u midia.py
 
-      - name: 3) Editor - voz, satelite e video de cinema
-        run: python montagem.py
+      - name: 3 - Gerar voz, satelite, legendas e video
+        run: |
+          python -u montagem.py
 
-      - name: Guardar o pacote pronto pra baixar
+      - name: Conferir arquivos finais
+        if: success()
+        run: |
+          test -s saida/video.mp4
+          test -s saida/capa.jpg
+          test -s saida/abertura.jpg
+          test -s saida/legendas.srt
+          test -s saida/qualidade.txt
+
+          echo "Todos os arquivos principais foram encontrados."
+
+      - name: Guardar pacote para baixar
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pacote-do-video
-          path: saida/
-          if-no-files-found: ignore
+          path: |
+            saida/
+          if-no-files-found: warn
+          retention-days: 14
 
-      - name: Anotar na agenda o que ja foi feito
+      - name: Salvar agenda e roteiro no repositorio
         if: success()
         run: |
           git config user.name "jarvis-estudio"
           git config user.email "jarvis@ultimoparadigma.local"
+
           git add agenda.json
-          if [ -f saida/roteiro.json ]; then git add saida/roteiro.json; fi
-          git diff --cached --quiet || git commit -m "Agenda: novo caso registrado"
-          git push
+
+          if [ -f saida/roteiro.json ]; then
+            git add saida/roteiro.json
+          fi
+
+          if git diff --cached --quiet; then
+            echo "Nenhuma alteracao nova para salvar."
+          else
+            git commit -m "Estudio: registrar documentario produzido"
+            git push
+          fi
