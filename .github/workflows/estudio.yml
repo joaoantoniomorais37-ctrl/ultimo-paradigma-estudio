@@ -1,4 +1,4 @@
-name: Estudio Ultimo Paradigma (28 min)
+name: Estudio Ultimo Paradigma
 
 on:
   workflow_dispatch:
@@ -9,13 +9,10 @@ on:
         type: string
         default: ""
       duracao_minutos:
-        description: "Duracao alvo em minutos (padrao 28)"
+        description: "Duracao alvo em minutos (padrao 11; meta do canal 10-12)"
         required: false
         type: string
-        default: "28"
-  schedule:
-    - cron: "0 12 * * *"
-
+        default: "11"
 permissions:
   contents: write
 
@@ -26,7 +23,7 @@ concurrency:
 jobs:
   agentes:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 120
     steps:
       - name: Pegar os arquivos da casa
         uses: actions/checkout@v4
@@ -42,7 +39,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
 
-      - name: 1) Escritor - roteiro de 28 minutos
+      - name: 1) Escritor - roteiro do documentario
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           INPUT_PEDIDO: ${{ inputs.pedido }}
@@ -68,6 +65,7 @@ jobs:
         run: |
           git config user.name "jarvis-estudio"
           git config user.email "jarvis@ultimoparadigma.local"
-          git add agenda.json saida/roteiro.json
-          git diff --cached --quiet || git commit -m "Agenda: caso de 28 min registrado"
+          git add agenda.json
+          if [ -f saida/roteiro.json ]; then git add saida/roteiro.json; fi
+          git diff --cached --quiet || git commit -m "Agenda: novo caso registrado"
           git push
