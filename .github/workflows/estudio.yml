@@ -1,16 +1,32 @@
-name: Estudio Ultimo Paradigma
+name: Estudio Ultimo Paradigma (28 min)
 
 on:
   workflow_dispatch:
+    inputs:
+      pedido:
+        description: "Pedido de video vindo do Jarvis (ponte). Vazio = caso automatico."
+        required: false
+        type: string
+        default: ""
+      duracao_minutos:
+        description: "Duracao alvo em minutos (padrao 28)"
+        required: false
+        type: string
+        default: "28"
   schedule:
-    - cron: "0 * * * *"
+    - cron: "0 12 * * *"
 
 permissions:
   contents: write
 
+concurrency:
+  group: estudio
+  cancel-in-progress: false
+
 jobs:
   agentes:
     runs-on: ubuntu-latest
+    timeout-minutes: 330
     steps:
       - name: Pegar os arquivos da casa
         uses: actions/checkout@v4
@@ -26,20 +42,21 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
 
-      - name: Agentes trabalhando
+      - name: 1) Escritor - roteiro de 28 minutos
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          INPUT_PEDIDO: ${{ inputs.pedido }}
+          DURACAO_MINUTOS: ${{ inputs.duracao_minutos }}
         run: python estudio.py
 
-      - name: Cacador de foto real
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - name: 2) Cacador de fotos reais
         run: python midia.py
 
-      - name: Voz capa e video
+      - name: 3) Editor - voz, satelite e video de cinema
         run: python montagem.py
 
       - name: Guardar o pacote pronto pra baixar
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pacote-do-video
@@ -47,9 +64,10 @@ jobs:
           if-no-files-found: ignore
 
       - name: Anotar na agenda o que ja foi feito
+        if: success()
         run: |
           git config user.name "jarvis-estudio"
           git config user.email "jarvis@ultimoparadigma.local"
-          git add agenda.json
-          git diff --cached --quiet || git commit -m "Agenda: pedido feito e tema na anti-repeticao"
+          git add agenda.json saida/roteiro.json
+          git diff --cached --quiet || git commit -m "Agenda: caso de 28 min registrado"
           git push
