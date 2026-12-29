@@ -296,6 +296,13 @@ def conferir_coordenadas(local, cidade, pais, lat, lon):
         if consulta and consulta not in consultas:
             consultas.append(consulta)
 
+    # Alias oficial/cartografico para o farol. O Nominatim nao reconhece
+    # consistentemente a traducao portuguesa "Farol de Eilean Mor".
+    local_norm = sem_acento(local)
+    if "flannan" in local_norm or "eilean mor" in local_norm or "eilean mór" in str(local).lower():
+        consultas.append("Flannan Isles Lighthouse, Scotland")
+        consultas.append("Flannan Isles Lighthouse, Outer Hebrides, Scotland")
+
     candidatos = []
     ultimo_detalhe = ""
     for consulta in consultas:
