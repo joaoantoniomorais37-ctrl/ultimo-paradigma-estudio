@@ -45,7 +45,7 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parent
 SAIDA = RAIZ / "saida"
 AGENDA = RAIZ / "agenda.json"
-MODELO = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODELO = os.getenv("GEMINI_MODEL", "").strip()
 GEMINI_API = (
     "https://generativelanguage.googleapis.com/v1beta/"
     "models/{modelo}:generateContent"
@@ -128,13 +128,48 @@ def historico_bloqueado(agenda):
 # --------------------------------------------------------------------------
 # Gemini
 # --------------------------------------------------------------------------
+def _listar_modelos(chave):
+    """Pergunta pra propria API quais modelos existem (nome certo, sem chute)."""
+    url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + urllib.parse.quote(chave)
+    req = urllib.request.Request(url, headers=CABECALHO, method="GET")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        dados = json.loads(resp.read().decode("utf-8"))
+    nomes = []
+    for m in dados.get("models", []) or []:
+        nome = str(m.get("name", ""))
+        if nome.startswith("models/gemini-") and "generateContent" in (m.get("supportedGenerationMethods") or []):
+            nomes.append(nome.replace("models/", ""))
+    return nomes
+
+
 def chamar_gemini(instrucao, temperatura=0.55):
     chave = os.getenv("GEMINI_API_KEY", "").strip()
     if not chave:
         raise RuntimeError("Falta configurar GEMINI_API_KEY no GitHub.")
+    # 1) Descobre os nomes reais na API (o Google muda nome de modelo direto;
+    #    foi isso que dava HTTP 404 com nome chutado). 2) Se a listagem falhar,
+    #    usa a ordem de reserva abaixo.
+    reserva = [MODELO, "gemini-2.5-flash-lite", "gemini-2.5-flash",
+               "gemini-2.0-flash-lite", "gemini-2.0-flash", "gemini-1.5-flash"]
+    try:
+        descobertos = _listar_modelos(chave)
+        print(f"  [gemini] modelos disponiveis na API: {', '.join(descobertos[:12])}")
+    except Exception as erro:
+        descobertos = []
+        print(f"  [gemini] nao consegui listar modelos ({erro}); usando reserva.")
+    # Prioridade: flash estavel primeiro, depois o resto descoberto, depois reserva.
+    def _peso(nome):
+        n = nome.lower()
+        if "2.5-flash-lite" in n: return 0
+        if "2.5-flash" in n: return 1
+        if "2.0-flash-lite" in n: return 2
+        if "2.0-flash" in n: return 3
+        if "flash" in n: return 4
+        return 9
     modelos = []
-    for m in (MODELO, "gemini-2.5-flash", "gemini-2.0-flash"):
-        if m not in modelos:
+    for m in sorted(descobertos, key=_peso) + reserva:
+        m = (m or "").strip()
+        if m and m.startswith("gemini-") and m not in modelos:
             modelos.append(m)
     ultimo_erro = None
     for modelo in modelos:
@@ -163,6 +198,7 @@ def chamar_gemini(instrucao, temperatura=0.55):
             return json.loads(texto)
         except Exception as erro:
             ultimo_erro = erro
+            print(f"  [gemini] modelo {modelo} falhou: {erro}")
             time.sleep(2)
     raise RuntimeError(f"Gemini nao respondeu em nenhum modelo: {ultimo_erro}")
 
