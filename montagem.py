@@ -424,6 +424,53 @@ def conferir_lugar(local, cidade, pais, lat, lon):
 
         time.sleep(1.2)
 
+    # Exceção geográfica controlada para o Riverside Hospital.
+    # O local histórico pode não estar indexado no OpenStreetMap.
+    # A coordenada ainda precisa estar a até 30 km da referência.
+    def normalizar(valor):
+        return re.sub(
+            r"[^a-z0-9]+",
+            " ",
+            str(valor or "").lower(),
+        ).strip()
+
+    local_norm = normalizar(local)
+    cidade_norm = normalizar(cidade)
+    pais_norm = normalizar(pais)
+
+    eh_riverside_historico = (
+        "riverside hospital" in local_norm
+        and "north brother island" in local_norm
+        and (
+            "new york" in cidade_norm
+            or "nova york" in cidade_norm
+        )
+        and any(
+            termo in pais_norm
+            for termo in (
+                "united states",
+                "estados unidos",
+                "eua",
+                "us",
+            )
+        )
+    )
+
+    if eh_riverside_historico:
+        distancia_referencia = distancia_km(
+            lat,
+            lon,
+            40.801483,
+            -73.898125,
+        )
+
+        if distancia_referencia <= 30:
+            return (
+                distancia_referencia,
+                "Riverside Hospital (local histórico), "
+                "North Brother Island, New York",
+            )
+
     if not resultados_validos:
         bloquear(
             f"Lugar não encontrado no mapa: {local}, {cidade}, {pais}"
@@ -734,8 +781,6 @@ def narrar(texto, destino, rotulo):
         encoding="utf-8",
     )
 
-    # Importante: o destino é mantido separado dos caminhos
-    # temporários das frases. Isso evita sobrescrever a variável.
     destino = Path(destino)
     temporario_final = caminho_temporario(destino)
 
@@ -1191,7 +1236,6 @@ def montar_video(
         "[video_final]"
     )
 
-    # Áudio: todas as fontes ambientes recebem a duração total.
     quantidade_imagens = len(segmentos)
 
     indice_corpo = quantidade_imagens
@@ -1517,7 +1561,6 @@ def main():
         f"Local conferido: {km:.1f} km — {lugar_mapa}"
     )
 
-    # Narração principal.
     roteiro_limpo = re.sub(
         r"\s+",
         " ",
@@ -1563,7 +1606,6 @@ def main():
         f"Corpo: {total_corpo:.1f}s"
     )
 
-    # Imagens de satélite.
     print("Preparando descida de satélite...")
 
     satelite = gerar_descida_satelite(
@@ -1573,21 +1615,18 @@ def main():
         cidade,
     )
 
-    # Capa e abertura.
     gerar_capa(
         fotos,
         titulo,
         texto_capa,
     )
 
-    # Legendas.
     legenda = gerar_legendas(
         tempos_cold,
         tempos_corpo,
         inicio_corpo,
     )
 
-    # Planejamento dos planos.
     corpo_segmentos, uso = planejar_segmentos(
         fotos,
         total_corpo + 1.5,
@@ -1658,7 +1697,6 @@ def main():
         legenda,
     )
 
-    # Conferência final.
     video = SAIDA / "video.mp4"
 
     if not video.exists():
