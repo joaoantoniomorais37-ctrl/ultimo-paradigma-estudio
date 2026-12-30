@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
@@ -840,30 +839,33 @@ def main():
             f"{cidade} {pais}",
         ]
 
-    ordem = [
-        f"{local} {cidade}",
-        f"{local} {pais}",
-        local,
-        *buscas,
-        f"{cidade} {pais}",
-    ]
-
     local_norm = sem_acento(local)
 
     if (
         "flannan" in local_norm
         or "eilean mor" in local_norm
     ):
-        ordem.extend([
-            "Flannan Isles lighthouse Scotland",
-            "Flannan Isles lighthouse Outer Hebrides",
-            "Eilean Mor lighthouse Scotland",
+        # Para este local, priorizar buscas específicas e evitar
+        # consultas genéricas que aumentam a carga no servidor.
+        ordem = [
+            "Eilean Mor Flannan Isles",
+            "Eilean Mor",
+            "Eilean Mor lighthouse",
+            "Flannan Isles lighthouse",
+            "Flannan Isles",
+            "Flannan Isles lighthouse keepers",
             "Flannan Islands lighthouse",
-            "Flannan Isles Northern Lighthouse Board",
-            "Flannan Isles lighthouse historical",
             "Flannan Isles Scotland",
-            "Outer Hebrides lighthouse",
-        ])
+            "Outer Hebrides Flannan lighthouse",
+        ]
+    else:
+        ordem = [
+            f"{local} {cidade}",
+            f"{local} {pais}",
+            local,
+            *buscas,
+            f"{cidade} {pais}",
+        ]
 
     termos = []
     termos_vistos = set()
@@ -935,13 +937,17 @@ def main():
                 + categorias
             )
 
+            # As consultas específicas também servem para verificar
+            # título, descrição e categorias da imagem. O termo raro
+            # precisa aparecer no próprio material; a busca sozinha
+            # nunca transforma uma imagem em comprovada.
             nivel, pontos, motivo = avaliar_relevancia(
                 texto_foto,
                 pagina,
                 local,
                 cidade,
                 pais,
-                buscas,
+                termos,
                 coord_pacote,
             )
 
@@ -969,6 +975,15 @@ def main():
         f"Category:{local} ({cidade})",
         f"Category:{local}",
     ]
+
+    if (
+        "flannan" in local_norm
+        or "eilean mor" in local_norm
+    ):
+        categorias.extend([
+            "Category:Flannan Isles",
+            "Category:Eilean Mor",
+        ])
 
     for categoria in categorias:
         try:
