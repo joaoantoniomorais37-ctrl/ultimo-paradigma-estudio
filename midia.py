@@ -1,19 +1,19 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
-MIDIA — CAÇADOR DE FOTOS DO ÚLTIMO PARADIGMA
+ÚLTIMO PARADIGMA — CAÇADOR DE IMAGENS
 
-Lê saida/pacote.txt e procura imagens no Wikimedia Commons.
-
-Regras:
-- Aceita somente CC0, domínio público, CC BY e CC BY-SA.
-- Rejeita licenças NC, ND, GFDL ou não identificadas.
-- Exige evidência de ligação com o local/caso.
-- Exige pelo menos 6 imagens válidas e 4 comprovadas.
-- Não considera uma imagem apenas provável como comprovada.
-- Tenta novamente em erros temporários e respeita Retry-After.
-- Baixa em pasta temporária e troca a pasta antiga com segurança.
+- Busca imagens no Wikimedia Commons.
+- Aceita CC0, domínio público, CC BY e CC BY-SA.
+- Rejeita licenças NC, ND, GFDL e desconhecidas.
+- Exige pelo menos 6 imagens e 4 comprovadas.
+- Não transforma imagens prováveis em comprovadas.
+- Trata erros HTTP e mensagens de servidor ocupado no JSON.
+- Respeita Retry-After.
+- Usa pausas maiores entre consultas.
+- Preserva a pasta anterior se a nova busca falhar.
 """
 
 import hashlib
@@ -43,8 +43,8 @@ API_COMMONS = "https://commons.wikimedia.org/w/api.php"
 
 CABECALHO = {
     "User-Agent": (
-        "UltimoParadigmaEstudio/4.0 "
-        "(documentario; contato: canal Ultimo Paradigma)"
+        "UltimoParadigmaEstudio/5.0 "
+        "(projeto educacional e documental)"
     ),
     "Accept": "application/json,image/*,*/*;q=0.8",
 }
@@ -52,26 +52,37 @@ CABECALHO = {
 MINIMO = 6
 MINIMO_RELEVANTES = 4
 MAX_FOTOS = 40
-TENTATIVAS_REDE = 5
-ESPERA_BASE = 3
+TENTATIVAS_REDE = 6
+ESPERA_BASE = 8
+ESPERA_ENTRE_BUSCAS = 9
 LIMITE_IMAGEM_BYTES = 30 * 1024 * 1024
 
+CODIGOS_TEMPORARIOS = {
+    "maxlag",
+    "ratelimited",
+    "readonly",
+    "internal_api_error",
+    "timeout",
+}
 
 PARADAS = {
-    "de", "da", "do", "das", "dos", "e", "em", "no", "na", "nos",
-    "nas", "o", "a", "os", "as", "um", "uma", "the", "of", "and",
-    "at", "in", "on", "by", "for", "com", "sem", "para", "por",
+    "de", "da", "do", "das", "dos", "e", "em", "no", "na",
+    "nos", "nas", "o", "a", "os", "as", "um", "uma",
+    "the", "of", "and", "at", "in", "on", "by", "for",
+    "com", "sem", "para", "por",
 }
 
 GENERICAS = {
     "hotel", "tower", "bridge", "castle", "house", "building",
-    "street", "road", "city", "town", "village", "church", "school",
-    "hospital", "prison", "station", "park", "lake", "river",
-    "mountain", "island", "museum", "palace", "theater", "theatre",
-    "cinema", "market", "square", "photo", "photograph", "picture",
-    "image", "file", "jpg", "jpeg", "png", "view", "front", "side",
-    "inside", "outside", "main", "avenue", "avenida", "rua", "praca",
-    "torre", "ponte", "castelo", "igreja", "escola", "predio", "casa",
+    "street", "road", "city", "town", "village", "church",
+    "school", "hospital", "prison", "station", "park", "lake",
+    "river", "mountain", "island", "museum", "palace",
+    "theater", "theatre", "cinema", "market", "square",
+    "photo", "photograph", "picture", "image", "file",
+    "jpg", "jpeg", "png", "view", "front", "side",
+    "inside", "outside", "main", "avenue", "avenida",
+    "rua", "praca", "torre", "ponte", "castelo",
+    "igreja", "escola", "predio", "casa",
 }
 
 PAIS_VARIANTES = {
@@ -129,35 +140,47 @@ OUTRAS_CIDADES_CONHECIDAS = [
 ]
 
 
-# ---------------------------------------------------------------------
-# Rede: repetição controlada, espera exponencial e Retry-After
-# ---------------------------------------------------------------------
+# ============================================================
+# REDE E NOVAS TENTATIVAS
+# ============================================================
 
 def esperar_rede(tentativa, erro=None):
-    espera = min(ESPERA_BASE * (2 ** (tentativa - 1)), 60)
+    espera = min(ESPERA_BASE * (2 ** (tentativa - 1)), 120)
 
     if isinstance(erro, urllib.error.HTTPError):
         retry = erro.headers.get("Retry-After")
+
         if retry:
             try:
-                espera = max(espera, min(float(retry), 120))
+                espera = max(espera, min(float(retry), 180))
             except (TypeError, ValueError):
                 pass
 
-    espera += random.uniform(0.2, 1.5)
-    print(f"  Rede ocupada. Nova tentativa em {espera:.1f}s...")
+    espera += random.uniform(1, 4)
+
+    print(
+        f"  Servidor ocupado. "
+        f"Nova tentativa em {espera:.1f} segundos..."
+    )
+
     time.sleep(espera)
 
 
-def requisitar(url, timeout=60, dados_post=None, cabecalhos=None):
+def requisitar(
+    url,
+    timeout=60,
+    dados_post=None,
+    cabecalhos=None,
+):
     headers = dict(CABECALHO)
+
     if cabecalhos:
         headers.update(cabecalhos)
 
     ultimo_erro = None
 
     for tentativa in range(1, TENTATIVAS_REDE + 1):
-        req = urllib.request.Request(
+        requisicao = urllib.request.Request(
             url,
             data=dados_post,
             headers=headers,
@@ -165,13 +188,18 @@ def requisitar(url, timeout=60, dados_post=None, cabecalhos=None):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resposta:
+            with urllib.request.urlopen(
+                requisicao,
+                timeout=timeout,
+            ) as resposta:
                 return resposta.read()
 
         except urllib.error.HTTPError as erro:
             ultimo_erro = erro
 
-            if erro.code not in (408, 425, 429, 500, 502, 503, 504):
+            if erro.code not in (
+                408, 425, 429, 500, 502, 503, 504
+            ):
                 raise
 
             if tentativa < TENTATIVAS_REDE:
@@ -188,29 +216,98 @@ def requisitar(url, timeout=60, dados_post=None, cabecalhos=None):
                 esperar_rede(tentativa, erro)
 
     raise RuntimeError(
-        f"Falha de rede após {TENTATIVAS_REDE} tentativas: {ultimo_erro}"
+        f"Falha de rede após {TENTATIVAS_REDE} tentativas: "
+        f"{ultimo_erro}"
+    )
+
+
+def erro_json_temporario(dados):
+    erro = dados.get("error") or {}
+
+    codigo = str(erro.get("code", "")).lower()
+    mensagem = str(erro.get("info", "")).lower()
+
+    sinais = (
+        "too busy",
+        "try again later",
+        "currently busy",
+        "rate limit",
+        "maxlag",
+        "readonly",
+        "temporarily unavailable",
+        "server is busy",
+        "servidor ocupado",
+    )
+
+    return (
+        codigo in CODIGOS_TEMPORARIOS
+        or any(sinal in mensagem for sinal in sinais)
     )
 
 
 def requisitar_json(url):
-    bruto = requisitar(url, timeout=60)
-    try:
-        dados = json.loads(bruto.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as erro:
-        raise RuntimeError(f"Resposta inválida do Wikimedia Commons: {erro}")
+    ultimo_erro = None
 
-    if "error" in dados:
-        raise RuntimeError(
-            "Wikimedia Commons retornou erro: "
-            + str(dados["error"].get("info", "erro desconhecido"))
-        )
+    for tentativa in range(1, TENTATIVAS_REDE + 1):
+        try:
+            bruto = requisitar(url, timeout=60)
 
-    return dados
+            dados = json.loads(bruto.decode("utf-8"))
+
+            if "error" in dados:
+                erro = dados.get("error") or {}
+
+                if erro_json_temporario(dados):
+                    ultimo_erro = (
+                        erro.get("info", "Wikimedia ocupado")
+                    )
+
+                    if tentativa < TENTATIVAS_REDE:
+                        esperar_rede(tentativa)
+                        continue
+
+                raise RuntimeError(
+                    "Wikimedia Commons retornou erro: "
+                    + str(erro.get("info", "erro desconhecido"))
+                )
+
+            return dados
+
+        except (
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ) as erro:
+            ultimo_erro = erro
+
+            if tentativa < TENTATIVAS_REDE:
+                esperar_rede(tentativa, erro)
+                continue
+
+            raise RuntimeError(
+                f"Resposta inválida do Wikimedia: {erro}"
+            )
+
+        except RuntimeError as erro:
+            if "Wikimedia Commons retornou erro:" in str(erro):
+                raise
+
+            ultimo_erro = erro
+
+            if tentativa < TENTATIVAS_REDE:
+                esperar_rede(tentativa, erro)
+                continue
+
+            raise
+
+    raise RuntimeError(
+        f"Wikimedia indisponível após várias tentativas: "
+        f"{ultimo_erro}"
+    )
 
 
-# ---------------------------------------------------------------------
-# Leitura do pacote
-# ---------------------------------------------------------------------
+# ============================================================
+# LEITURA DO PACOTE
+# ============================================================
 
 def secao(texto, inicio):
     padrao = (
@@ -218,20 +315,28 @@ def secao(texto, inicio):
         + r"[^\n]*:?\s*\n(.*?)(?=\n[A-ZÁÉÍÓÚÂÊÔÃÕÇ]"
         + r"[A-ZÁÉÍÓÚÂÊÔÃÕÇ ]{3,}[^\n]*:|\Z)"
     )
+
     resultado = re.search(padrao, texto, re.S | re.I)
+
     return resultado.group(1).strip() if resultado else ""
 
 
 def primeira_linha(texto, inicio):
     valor = (secao(texto, inicio).splitlines() or [""])[0]
-    return re.sub(r"^[^:]{0,30}:\s*", "", valor).strip()
+
+    return re.sub(
+        r"^[^:]{0,30}:\s*",
+        "",
+        valor,
+    ).strip()
 
 
 def sem_acento(texto):
     return "".join(
         caractere
         for caractere in unicodedata.normalize(
-            "NFD", str(texto or "").lower()
+            "NFD",
+            str(texto or "").lower(),
         )
         if unicodedata.category(caractere) != "Mn"
     )
@@ -243,21 +348,19 @@ def tokens(texto):
 
 def palavras_fortes(texto):
     return [
-        token for token in tokens(texto)
+        token
+        for token in tokens(texto)
         if len(token) > 2 and token not in PARADAS
     ]
 
 
-# ---------------------------------------------------------------------
-# Licenças
-# ---------------------------------------------------------------------
+# ============================================================
+# LICENÇAS E METADADOS
+# ============================================================
 
 def licenca_ok(nome):
-    """
-    Aceita apenas CC0, domínio público, CC BY e CC BY-SA.
-    Não presume licença quando a informação está ausente.
-    """
     original = str(nome or "").strip().lower()
+
     if not original:
         return False
 
@@ -266,7 +369,9 @@ def licenca_ok(nome):
 
     if any(
         termo in partes
-        for termo in ("nc", "nd", "noncommercial", "noderivatives")
+        for termo in (
+            "nc", "nd", "noncommercial", "noderivatives"
+        )
     ):
         return False
 
@@ -286,17 +391,31 @@ def licenca_ok(nome):
         return True
 
     if partes[:2] == ["cc", "by"]:
-        restante = [parte for parte in partes[2:] if parte != "sa"]
+        restante = [
+            parte for parte in partes[2:]
+            if parte != "sa"
+        ]
+
         if not restante:
             return True
-        return all(parte.replace(".", "").isdigit() for parte in restante)
+
+        return all(
+            parte.replace(".", "").isdigit()
+            for parte in restante
+        )
 
     return False
 
 
 def campo(meta, nome):
     valor = (meta.get(nome) or {}).get("value", "")
-    valor = re.sub(r"<[^>]+>", "", str(valor)).strip()
+
+    valor = re.sub(
+        r"<[^>]+>",
+        "",
+        str(valor),
+    ).strip()
+
     return valor or "não informado"
 
 
@@ -304,45 +423,50 @@ def classificar(texto):
     valor = sem_acento(texto)
 
     if any(x in valor for x in ("map", "mapa", "plan", "planta")):
-        return "mapa ou planta (classificação pelo título)"
+        return "mapa ou planta"
 
     if any(x in valor for x in (
         "newspaper", "jornal", "document", "documento",
         "letter", "carta", "report", "relatorio", "archive",
     )):
-        return "documento ou arquivo (classificação pelo título)"
+        return "documento ou arquivo"
 
     if "portrait" in valor or "retrato" in valor:
-        return "retrato (classificação pelo título)"
+        return "retrato"
 
     if any(x in valor for x in (
         "19", "18", "old", "antig", "historic", "histor",
     )):
-        return "fotografia histórica (classificação pelo título)"
+        return "fotografia histórica"
 
-    return "fotografia do local ou atual (classificação pelo título)"
+    return "fotografia do local ou atual"
 
 
-# ---------------------------------------------------------------------
-# Relevância: proteção contra homônimos
-# ---------------------------------------------------------------------
+# ============================================================
+# RELEVÂNCIA E PROTEÇÃO CONTRA HOMÔNIMOS
+# ============================================================
 
 def distancia_km(lat1, lon1, lat2, lon2):
     raio = 6371.0
+
     p1 = math.radians(lat1)
     p2 = math.radians(lat2)
+
     dp = math.radians(lat2 - lat1)
     dl = math.radians(lon2 - lon1)
 
     a = (
         math.sin(dp / 2) ** 2
-        + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        + math.cos(p1) * math.cos(p2)
+        * math.sin(dl / 2) ** 2
     )
+
     return 2 * raio * math.asin(math.sqrt(a))
 
 
 def variantes_pais(pais):
     chave = " ".join(tokens(pais))
+
     variantes = list(PAIS_VARIANTES.get(chave, []))
 
     for token in palavras_fortes(pais):
@@ -361,26 +485,27 @@ def avaliar_relevancia(
     buscas,
     coord_pacote,
 ):
-    """
-    Retorna:
-      2 = comprovada;
-      1 = provável, apenas reserva;
-      0 = rejeitada.
-    """
     conjunto = set(tokens(texto_foto))
     frase = " ".join(tokens(texto_foto))
 
     locais = palavras_fortes(local)
     cidades = palavras_fortes(cidade)
 
-    hits_local = [token for token in locais if token in conjunto]
+    hits_local = [
+        token for token in locais
+        if token in conjunto
+    ]
 
     raro_local = any(
         len(token) >= 4 and token not in GENERICAS
         for token in hits_local
     )
 
-    hits_cidade = [token for token in cidades if token in conjunto]
+    hits_cidade = [
+        token for token in cidades
+        if token in conjunto
+    ]
+
     cidade_frase = " ".join(cidades)
 
     cidade_hit = bool(
@@ -393,8 +518,10 @@ def avaliar_relevancia(
     variantes = variantes_pais(pais)
 
     pais_hit = any(
-        ((" " in variante and variante in frase)
-         or variante in conjunto)
+        (
+            (" " in variante and variante in frase)
+            or variante in conjunto
+        )
         for variante in variantes
         if variante
     )
@@ -412,7 +539,10 @@ def avaliar_relevancia(
         if outro == alvo_norm or outro in variantes:
             continue
 
-        if (" " in outro and outro in frase) or outro in conjunto:
+        if (
+            (" " in outro and outro in frase)
+            or outro in conjunto
+        ):
             outro_pais = True
             break
 
@@ -426,7 +556,10 @@ def avaliar_relevancia(
         if nome == cidade_norm:
             continue
 
-        if (" " in nome and nome in frase) or nome in conjunto:
+        if (
+            (" " in nome and nome in frase)
+            or nome in conjunto
+        ):
             outra_cidade = True
             break
 
@@ -444,9 +577,11 @@ def avaliar_relevancia(
                     float(coordenada["lat"]),
                     float(coordenada["lon"]),
                 )
+
                 if km <= 50:
                     geo_hit = True
                     break
+
             except (KeyError, TypeError, ValueError):
                 continue
 
@@ -454,12 +589,15 @@ def avaliar_relevancia(
     local_norm = " ".join(tokens(local))
 
     for termo in buscas:
-        termos = palavras_fortes(termo)
+        termos_busca = palavras_fortes(termo)
 
-        if len(termos) < 2:
+        if len(termos_busca) < 2:
             continue
 
-        if not all(token in conjunto for token in termos):
+        if not all(
+            token in conjunto
+            for token in termos_busca
+        ):
             continue
 
         termo_norm = " ".join(tokens(termo))
@@ -473,7 +611,7 @@ def avaliar_relevancia(
 
         if any(
             len(token) >= 5 and token not in GENERICAS
-            for token in termos
+            for token in termos_busca
         ):
             busca_hit = True
             break
@@ -487,16 +625,16 @@ def avaliar_relevancia(
     )
 
     if geo_hit:
-        return 2, pontos, "coordenada da imagem próxima ao local"
+        return 2, pontos, "coordenada próxima ao local"
 
     if busca_hit:
         return 2, pontos, "termo específico das buscas encontrado"
 
     if len(hits_local) >= 2 and (cidade_hit or pais_hit):
-        return 2, pontos, "nome do local junto da cidade ou país"
+        return 2, pontos, "local junto da cidade ou país"
 
     if raro_local and (cidade_hit or pais_hit):
-        return 2, pontos, "nome específico do local junto da cidade ou país"
+        return 2, pontos, "nome específico do local confirmado"
 
     if len(hits_local) >= 2 or raro_local:
         return 1, pontos, "nome do local sem confirmação geográfica"
@@ -504,12 +642,13 @@ def avaliar_relevancia(
     return 0, pontos, "sem ligação comprovada"
 
 
-# ---------------------------------------------------------------------
-# Consultas ao Wikimedia Commons
-# ---------------------------------------------------------------------
+# ============================================================
+# CONSULTAS AO WIKIMEDIA COMMONS
+# ============================================================
 
 def extrair_paginas(dados):
     paginas = (dados.get("query") or {}).get("pages") or {}
+
     return list(paginas.values())
 
 
@@ -528,6 +667,7 @@ def buscar(termo):
     }
 
     url = API_COMMONS + "?" + urllib.parse.urlencode(parametros)
+
     return extrair_paginas(requisitar_json(url))
 
 
@@ -546,12 +686,13 @@ def buscar_por_categoria(categoria):
     }
 
     url = API_COMMONS + "?" + urllib.parse.urlencode(parametros)
+
     return extrair_paginas(requisitar_json(url))
 
 
-# ---------------------------------------------------------------------
-# Bloqueio e arquivos
-# ---------------------------------------------------------------------
+# ============================================================
+# ARQUIVOS E SEGURANÇA
+# ============================================================
 
 def bloquear(motivo):
     SAIDA.mkdir(parents=True, exist_ok=True)
@@ -569,10 +710,6 @@ def limpar_temporarios():
 
 
 def substituir_pasta_com_seguranca():
-    """
-    Mantém a pasta anterior disponível para restauração.
-    Se a troca falhar, tenta devolver o conteúdo antigo.
-    """
     shutil.rmtree(BACKUP, ignore_errors=True)
 
     tinha_antiga = PASTA.exists()
@@ -595,9 +732,9 @@ def substituir_pasta_com_seguranca():
         raise
 
 
-# ---------------------------------------------------------------------
-# Execução principal
-# ---------------------------------------------------------------------
+# ============================================================
+# EXECUÇÃO PRINCIPAL
+# ============================================================
 
 def main():
     SAIDA.mkdir(parents=True, exist_ok=True)
@@ -614,6 +751,7 @@ def main():
 
     local = primeira_linha(pacote, "LOCAL")
     cidade = primeira_linha(pacote, "CIDADE")
+
     pais = (
         primeira_linha(pacote, "PAIS")
         or primeira_linha(pacote, "PAÍS")
@@ -628,42 +766,60 @@ def main():
                 roteiro_path.read_text(encoding="utf-8")
             )
 
-            local = local or str(roteiro.get("local", "")).strip()
-            cidade = cidade or str(roteiro.get("cidade", "")).strip()
-            pais = pais or str(roteiro.get("pais", "")).strip()
+            local = local or str(
+                roteiro.get("local", "")
+            ).strip()
+
+            cidade = cidade or str(
+                roteiro.get("cidade", "")
+            ).strip()
+
+            pais = pais or str(
+                roteiro.get("pais", "")
+            ).strip()
 
             buscas_json = [
                 str(termo).strip()
-                for termo in roteiro.get("palavras_chave_midia", []) or []
+                for termo in roteiro.get(
+                    "palavras_chave_midia", []
+                ) or []
                 if str(termo).strip()
             ]
 
-        except (OSError, json.JSONDecodeError, TypeError):
+        except (
+            OSError,
+            json.JSONDecodeError,
+            TypeError,
+        ):
             pass
 
     if not local or not cidade or not pais:
         bloquear(
             "Pacote sem LOCAL, CIDADE ou PAIS. "
-            "Confira saida/pacote.txt e saida/roteiro.json."
+            "Confira pacote.txt e roteiro.json."
         )
 
     coord_pacote = None
     coord_txt = primeira_linha(pacote, "COORDENADAS")
 
     try:
-        latitude, longitude = [
-            parte.strip() for parte in coord_txt.split(",")[:2]
+        partes = [
+            parte.strip()
+            for parte in coord_txt.split(",")[:2]
         ]
 
-        latitude = float(latitude)
-        longitude = float(longitude)
+        latitude = float(partes[0])
+        longitude = float(partes[1])
 
-        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
-            raise ValueError("coordenada fora dos limites")
+        if not (
+            -90 <= latitude <= 90
+            and -180 <= longitude <= 180
+        ):
+            raise ValueError("Coordenadas fora dos limites")
 
         coord_pacote = (latitude, longitude)
 
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, IndexError):
         coord_pacote = None
 
     buscas = [
@@ -676,7 +832,7 @@ def main():
         buscas = buscas_json
 
     if not buscas:
-        print("AVISO: pacote sem BUSCAS; usando local e cidade.")
+        print("AVISO: pacote sem BUSCAS.")
         buscas = [
             local,
             f"{local} {cidade}",
@@ -684,7 +840,6 @@ def main():
             f"{cidade} {pais}",
         ]
 
-    termos = []
     ordem = [
         f"{local} {cidade}",
         f"{local} {pais}",
@@ -693,13 +848,11 @@ def main():
         f"{cidade} {pais}",
     ]
 
-    # Aliases de busca para o caso das Ilhas Flannan.
     local_norm = sem_acento(local)
 
     if (
         "flannan" in local_norm
         or "eilean mor" in local_norm
-        or "eilean mór" in str(local).lower()
     ):
         ordem.extend([
             "Flannan Isles lighthouse Scotland",
@@ -708,19 +861,28 @@ def main():
             "Flannan Islands lighthouse",
             "Flannan Isles Northern Lighthouse Board",
             "Flannan Isles lighthouse historical",
+            "Flannan Isles Scotland",
+            "Outer Hebrides lighthouse",
         ])
+
+    termos = []
+    termos_vistos = set()
 
     for termo in ordem:
         termo = str(termo).strip()
+        chave = termo.casefold()
 
-        if termo and termo.casefold() not in {
-            item.casefold() for item in termos
-        }:
+        if termo and chave not in termos_vistos:
             termos.append(termo)
+            termos_vistos.add(chave)
 
     print(
-        f"Procurando imagens: {local} | {cidade} | {pais} "
-        f"| {len(termos)} consultas"
+        f"Procurando imagens: {local} | {cidade} | {pais}"
+    )
+    print(f"Consultas planejadas: {len(termos)}")
+    print(
+        f"Critério: {MINIMO_RELEVANTES} comprovadas "
+        f"e {MINIMO} imagens válidas."
     )
 
     candidatas = []
@@ -730,7 +892,9 @@ def main():
         novas = 0
 
         for pagina in paginas:
-            titulo = pagina.get("title", "").strip()
+            titulo = str(
+                pagina.get("title", "")
+            ).strip()
 
             if not titulo or titulo in vistos:
                 continue
@@ -759,18 +923,20 @@ def main():
                 continue
 
             categorias = " ".join(
-                categoria.get("title", "").replace("Category:", "")
+                str(categoria.get("title", "")).replace(
+                    "Category:", ""
+                )
                 for categoria in pagina.get("categories") or []
             )
 
-            texto = (
+            texto_foto = (
                 titulo + " "
                 + campo(meta, "ImageDescription") + " "
                 + categorias
             )
 
             nivel, pontos, motivo = avaliar_relevancia(
-                texto,
+                texto_foto,
                 pagina,
                 local,
                 cidade,
@@ -799,7 +965,6 @@ def main():
             f"novas candidatas aproveitáveis: {novas}"
         )
 
-    # Categorias específicas primeiro.
     categorias = [
         f"Category:{local} ({cidade})",
         f"Category:{local}",
@@ -809,12 +974,16 @@ def main():
         try:
             paginas = buscar_por_categoria(categoria)
             coletar(paginas, categoria)
+
         except Exception as erro:
-            print(f"Categoria indisponível ({categoria}): {erro}")
+            print(
+                f"Categoria indisponível ({categoria}): {erro}"
+            )
 
-        time.sleep(2)
+        time.sleep(
+            ESPERA_ENTRE_BUSCAS + random.uniform(1, 3)
+        )
 
-    # Depois, consultas textuais.
     for indice, termo in enumerate(termos, start=1):
         try:
             paginas = buscar(termo)
@@ -827,12 +996,24 @@ def main():
         except Exception as erro:
             print(f"Busca falhou ({termo}): {erro}")
 
-        # Evita bombardear a API com consultas seguidas.
         if indice < len(termos):
-            time.sleep(2.5 + random.uniform(0.2, 0.8))
+            pausa = (
+                ESPERA_ENTRE_BUSCAS
+                + random.uniform(2, 6)
+            )
+
+            print(
+                f"  Pausa de {pausa:.1f}s antes da próxima consulta."
+            )
+
+            time.sleep(pausa)
 
     candidatas.sort(
-        key=lambda item: (-item[0], -item[1], item[2].casefold())
+        key=lambda item: (
+            -item[0],
+            -item[1],
+            item[2].casefold(),
+        )
     )
 
     limpar_temporarios()
@@ -856,7 +1037,6 @@ def main():
         if baixadas >= MAX_FOTOS:
             break
 
-        # Imagens apenas prováveis são reserva.
         if nivel == 1 and comprovadas >= MINIMO_RELEVANTES:
             continue
 
@@ -868,14 +1048,19 @@ def main():
         try:
             dados = requisitar(url, timeout=60)
 
-            if not dados or len(dados) > LIMITE_IMAGEM_BYTES:
-                print(f"Imagem vazia ou grande demais: {titulo}")
+            if (
+                not dados
+                or len(dados) > LIMITE_IMAGEM_BYTES
+            ):
+                print(
+                    f"Imagem vazia ou grande demais: {titulo}"
+                )
                 continue
 
             marca = hashlib.sha256(dados).hexdigest()
 
             if marca in hashes:
-                print(f"Duplicada ignorada: {titulo}")
+                print(f"Imagem duplicada ignorada: {titulo}")
                 continue
 
             try:
@@ -885,15 +1070,31 @@ def main():
                 with Image.open(io.BytesIO(dados)) as imagem:
                     imagem = imagem.convert("RGB")
 
-            except (UnidentifiedImageError, OSError, ValueError):
-                print(f"Arquivo não é uma imagem válida: {titulo}")
-                continue
+                    largura, altura = imagem.size
 
-            if imagem.width < 800:
+                    if largura < 800 or altura < 400:
+                        continue
+
+                    imagem_final = imagem.copy()
+
+            except (
+                UnidentifiedImageError,
+                OSError,
+                ValueError,
+            ):
+                print(
+                    f"Arquivo não é imagem válida: {titulo}"
+                )
                 continue
 
             nome = f"foto_{baixadas + 1:02d}.jpg"
-            imagem.save(TEMP / nome, format="JPEG", quality=90, optimize=True)
+
+            imagem_final.save(
+                TEMP / nome,
+                format="JPEG",
+                quality=90,
+                optimize=True,
+            )
 
             hashes.add(marca)
             baixadas += 1
@@ -907,6 +1108,7 @@ def main():
             descricao = campo(meta, "ImageDescription")
             autor = campo(meta, "Artist")
             url_licenca = campo(meta, "LicenseUrl")
+
             pagina_original = info.get(
                 "descriptionurl",
                 "não informado",
@@ -915,7 +1117,8 @@ def main():
             creditos.append(
                 f"{nome} | {titulo} | "
                 f"Relação: {rotulo} — {motivo} | "
-                f"Classificação: {classificar(titulo + ' ' + descricao)} | "
+                f"Classificação: "
+                f"{classificar(titulo + ' ' + descricao)} | "
                 f"Autor: {autor[:200]} | "
                 f"Licença: {licenca} | "
                 f"Link da licença: {url_licenca} | "
@@ -928,7 +1131,9 @@ def main():
             )
 
         except Exception as erro:
-            print(f"Download falhou ({titulo}): {erro}")
+            print(
+                f"Download falhou ({titulo}): {erro}"
+            )
             continue
 
     print(
@@ -940,19 +1145,20 @@ def main():
         limpar_temporarios()
 
         bloquear(
-            f"Material sem prova suficiente: apenas {comprovadas} "
-            f"imagem(ns) comprovadas para {local}, {cidade}, {pais}. "
+            f"Material sem prova suficiente: apenas "
+            f"{comprovadas} imagem(ns) comprovadas para "
+            f"{local}, {cidade}, {pais}. "
             f"O mínimo é {MINIMO_RELEVANTES}. "
-            "As imagens antigas foram preservadas. "
-            "Confira os termos da seção BUSCAS do pacote."
+            "As imagens antigas foram preservadas."
         )
 
     if baixadas < MINIMO:
         limpar_temporarios()
 
         bloquear(
-            f"Foram encontradas apenas {baixadas} imagens válidas. "
-            f"O mínimo é {MINIMO}. As imagens antigas foram preservadas."
+            f"Foram encontradas apenas {baixadas} imagens "
+            f"válidas. O mínimo é {MINIMO}. "
+            "As imagens antigas foram preservadas."
         )
 
     (TEMP / "creditos.txt").write_text(
@@ -962,11 +1168,13 @@ def main():
 
     try:
         substituir_pasta_com_seguranca()
+
     except Exception as erro:
         limpar_temporarios()
+
         bloquear(
-            "Não foi possível substituir a pasta de mídia com segurança: "
-            + str(erro)
+            "Não foi possível substituir a pasta de mídia "
+            "com segurança: " + str(erro)
         )
 
     sentinela = SAIDA / "SEM_MIDIA_REAL.txt"
@@ -975,7 +1183,10 @@ def main():
         sentinela.unlink()
 
     print(f"Mídia aprovada e salva em: {PASTA}")
-    print(f"Imagens: {baixadas} | comprovadas: {comprovadas}")
+    print(
+        f"Imagens: {baixadas} | "
+        f"comprovadas: {comprovadas}"
+    )
 
 
 if __name__ == "__main__":
