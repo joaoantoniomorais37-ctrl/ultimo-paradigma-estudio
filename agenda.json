@@ -7,11 +7,17 @@
       "duracao_minutos": 3,
       "piloto": true,
       "feito": true
+    },
+    {
+      "texto": "faça um video bom",
+      "feito_em": "2026-12-30T05:15:30.328792+00:00"
     }
   ],
   "temas_ja_usados": [
     "faça um vídeo de terror sobre casos reais inexplicáveis gravados em câmeras de segurança",
-    "O Caso de Elisa Lam no Hotel Cecil"
+    "O Caso de Elisa Lam no Hotel Cecil",
+    "O Mistério do Farol de Eilean Mor: O Desaparecimento dos Guardiões",
+    "faça um video bom"
   ],
   "casos_produzidos": [
     {
@@ -29,6 +35,18 @@
       "tema_central": "Câmeras de segurança registrando comportamento inexplicável de hóspede antes de morte em circunstâncias bizarras.",
       "produzido_em": "2026-12-28T22:03:21.192572",
       "status": "aprovado"
+    },
+    {
+      "caso": "O Mistério do Farol de Eilean Mor: O Desaparecimento dos Guardiões",
+      "caso_id": "775d06244812de78",
+      "local": "Farol das Ilhas Flannan",
+      "cidade": "Ilhas Flannan",
+      "pais": "Escócia",
+      "data": "Dezembro de 1900",
+      "palavras_roteiro": 810,
+      "duracao_alvo_minutos": 11.0,
+      "produzido_em": "2026-12-30T05:15:30.328792+00:00",
+      "status": "roteiro_pronto"
     }
   ]
 }

@@ -1,0 +1,77 @@
+{
+  "titulo": "O Mistério do Farol de Eilean Mor: O Desaparecimento dos Guardiões",
+  "texto_capa": "Três homens, uma ilha isolada e o silêncio absoluto.",
+  "subtitulo": "A investigação sobre o desaparecimento da equipe do farol das Ilhas Flannan em 1900.",
+  "pergunta_central": "O que causou o desaparecimento inexplicável de três guardiões de farol em uma ilha remota durante uma tempestade?",
+  "pessoa_principal": "James Ducat, Thomas Marshall e Donald MacArthur",
+  "evento": "Desaparecimento dos três guardiões durante o turno de serviço no farol.",
+  "local": "Farol das Ilhas Flannan",
+  "cidade": "Ilhas Flannan",
+  "pais": "Escócia",
+  "data": "Dezembro de 1900",
+  "coordenadas": {
+    "lat": 58.285,
+    "lon": -7.561
+  },
+  "resumo": "Em dezembro de 1900, três guardiões de farol desapareceram sem deixar vestígios da remota ilha de Eilean Mor, na Escócia. A investigação revelou um cenário perturbador com portas trancadas, registros de diário inacabados e danos estruturais inexplicáveis. Até hoje, o caso permanece como um dos maiores mistérios marítimos da história britânica.",
+  "palavras_chave_midia": [
+    "Ilhas Flannan",
+    "Eilean Mor",
+    "Farol",
+    "Desaparecimento",
+    "Mistério Marítimo",
+    "Escócia"
+  ],
+  "fontes": [
+    {
+      "nome": "Northern Lighthouse Board",
+      "url": "https://www.nlb.org.uk/history/flannan-isles-mystery/",
+      "uso": "Relatório oficial e cronologia do incidente.",
+      "situacao": "Não verificada: HTTPError: HTTP Error 404: Not Found"
+    }
+  ],
+  "cold_open": "O mar da Escócia é implacável, mas em dezembro de 1900, ele guardou um segredo que desafia a lógica. Três homens experientes, James Ducat, Thomas Marshall e Donald MacArthur, estavam de plantão no farol das Ilhas Flannan, um posto isolado no Atlântico Norte. Quando o navio de suprimentos Hesperus finalmente conseguiu atracar após uma tempestade, encontrou o silêncio. As luzes estavam apagadas, a porta de entrada estava trancada, e o café estava frio. Não havia sinais de luta, nem corpos, nem explicações. O que aconteceu naquelas rochas isoladas? Hoje, no Último Paradigma, mergulhamos nos fatos documentados de um dos desaparecimentos mais enigmáticos da história marítima, onde a realidade se confunde com o abismo.",
+  "capitulos": [
+    {
+      "titulo": "O lugar e o contexto",
+      "objetivo": "Estabelecer a geografia e a rotina do farol.",
+      "texto": "As Ilhas Flannan compõem um arquipélago remoto e inóspito a oeste da costa da Escócia. Eilean Mor, a maior delas, abriga o farol que, em 1900, era uma estrutura vital para a navegação em uma das rotas marítimas mais perigosas do Atlântico Norte. A vida de um guardião de farol naquela época era marcada pelo isolamento extremo, rotinas rígidas e uma convivência forçada em um espaço confinado. Os três homens destacados para o serviço eram profissionais experientes e respeitados pelo Northern Lighthouse Board. O isolamento não era apenas físico, mas psicológico; durante os meses de inverno, a comunicação com o continente era praticamente inexistente, dependendo inteiramente de navios de abastecimento que só podiam atracar em condições climáticas favoráveis. A estrutura do farol era robusta, projetada para suportar ventos de força ciclônica e o impacto constante das ondas do Atlântico."
+    },
+    {
+      "titulo": "O acontecimento",
+      "objetivo": "Relatar a chegada do Hesperus e a descoberta da cena.",
+      "texto": "Em 26 de dezembro de 1900, o navio Hesperus chegou a Eilean Mor após dias de atraso devido ao mau tempo. O capitão James Harvey, ao notar a ausência de sinalização e a falta de resposta aos apitos do navio, enviou um bote para investigar. Joseph Moore, o guardião de reserva que deveria render um dos colegas, foi o primeiro a subir as escadas íngremes. Ele descreveu um silêncio opressor. Ao chegar à porta principal, encontrou-a trancada. Dentro, o relógio do farol havia parado, e as camas estavam desarrumadas, como se tivessem sido deixadas às pressas. O diário de bordo, porém, continha registros que aumentavam o mistério: relatos de tempestades severas que, segundo os registros meteorológicos da época, não ocorreram com a intensidade descrita. A última entrada, datada de 15 de dezembro, falava de uma calmaria, mas os homens pareciam estar em um estado de espírito perturbado."
+    },
+    {
+      "titulo": "A investigação",
+      "objetivo": "Detalhar os achados do relatório oficial.",
+      "texto": "O relatório oficial, conduzido por Robert Muirhead, superintendente do Northern Lighthouse Board, foi minucioso. Ele examinou o local e encontrou evidências físicas que sugeriam uma tragédia causada por forças naturais. No ancoradouro oeste, havia danos significativos: grades de ferro retorcidas, pedregulhos de toneladas movidos de lugar e uma caixa de suprimentos destruída. A hipótese inicial era que, durante uma tempestade súbita, os homens tentaram proteger o equipamento e foram varridos pelo mar. No entanto, os detalhes internos do farol contradiziam essa simplicidade. Por que a porta principal estava trancada? Por que um dos conjuntos de roupas de proteção de óleo estava faltando, mas os outros dois estavam lá? A investigação concluiu que os homens foram vítimas de uma onda gigante, mas a ausência de corpos e a natureza organizada de alguns aspectos do farol deixaram lacunas que a burocracia da época não conseguiu preencher."
+    },
+    {
+      "titulo": "As contradições e hipóteses",
+      "objetivo": "Analisar as teorias e os relatos conflitantes.",
+      "texto": "Ao longo das décadas, o caso foi alvo de especulações que variam do sobrenatural ao crime passional. Alguns relatos de testemunhas da época sugeriram que os homens teriam brigado, mas não há registros que comprovem desavenças graves entre Ducat, Marshall e MacArthur. A teoria da onda gigante, embora fisicamente plausível devido à topografia do ancoradouro, é contestada pela dificuldade de explicar como três homens experientes foram pegos simultaneamente. Outra hipótese, baseada em relatos de marinheiros que passavam pela região, sugere que o estado mental dos guardiões pode ter sido afetado pelo isolamento prolongado. No entanto, como roteiristas, devemos nos ater ao fato de que não existem provas de distúrbios psiquiátricos. O mistério reside na combinação do ambiente hostil com a ausência total de restos mortais, algo comum em naufrágios, mas intrigante em um posto em terra firme."
+    },
+    {
+      "titulo": "Consequências e conclusão",
+      "objetivo": "Refletir sobre o legado do caso.",
+      "texto": "O caso das Ilhas Flannan transformou-se em um marco cultural, inspirando literatura e cinema, mas para as famílias dos três homens, foi uma tragédia sem encerramento. O Northern Lighthouse Board implementou mudanças na segurança das operações em faróis remotos após o incidente, mas a tecnologia da época não permitia a vigilância constante que temos hoje. O que resta é a lição sobre a fragilidade humana diante da vastidão do oceano. Não há evidências de conspiração ou de eventos paranormais, apenas o registro de três homens que desapareceram em um dos lugares mais solitários do planeta. O farol de Eilean Mor continua a piscar, automatizado, vigiando as águas que, há mais de um século, levaram seus guardiões para um destino que, por mais que busquemos, permanece oculto nas profundezas do Atlântico."
+    }
+  ],
+  "limites_e_duvidas": [
+    "A duração do texto pode ser inferior a 11 minutos se lida em ritmo pausado, pois o caso é factual e carece de novas descobertas forenses modernas.",
+    "O diário de bordo original é a fonte primária, mas transcrições podem variar ligeiramente entre fontes históricas."
+  ],
+  "caso_id": "775d06244812de78",
+  "modo": "sob_demanda",
+  "pedido_original": "faça um video bom",
+  "gerado_em": "2026-12-30T05:15:30.328792+00:00",
+  "status": "roteiro_pronto",
+  "duracao_alvo_minutos": 11.0,
+  "palavras_roteiro": 810,
+  "conferencia_mapa": {
+    "distancia_km": 1.63,
+    "lugar_encontrado": "Flannan Isles Lighthouse, Western Isles, Scotland, United Kingdom [consulta: Flannan Isles Lighthouse, Scotland]",
+    "conferido_em": "2026-12-30T05:15:36.907174+00:00"
+  }
+}
